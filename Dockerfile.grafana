@@ -6,25 +6,34 @@
 #   - the backends of the two data sources rebuilt from their release tags with the dependency fixes
 #     upstream has on main but has not released (patches/grafana-jaeger.patch, patches/grafana-vlogs.patch),
 #     using the flags of upstream's own release binaries; nothing else of the plugins is changed;
-#   - Grafana's own server binary is upstream's, unchanged; the build fails unless it is the release's
-#     build and carries the fixed version of the one module earlier fc builds rebuilt the server for;
-#   - Alpine's zlib, libcrypto3 and libssl3 moved to the fixed packages (pinned files, sha256-verified);
+#   - Grafana's own server binary rebuilt from the public release tag with github.com/openfga/openfga moved to
+#     its fixed version and the module versions that requires (patches/grafana-server.patch, which also
+#     carries the one source change that version needs, upstream's own); the frontend and everything else
+#     are upstream's files;
+#   - Alpine's zlib, libcrypto3, libssl3, busybox, busybox-binsh and ssl_client moved to the fixed packages
+#     (pinned files, sha256-verified);
 #   - telemetry, update checks, the news feed, the plugin catalog, run-time plugin installs and Grafana
 #     Cloud Migration off by default;
 #   - the entrypoint root-owned, and everything outside the data, log and temp paths read-only for the
 #     Grafana user (upstream's files under /usr/share/grafana stay 1000:1000, which it is neither).
 # Build arguments come from images/grafana.env via scripts/build.sh; target = grafana.
-# Every RUN has no network, except the four that fetch a pinned source tree or its go.sum-verified modules.
+# Every RUN has no network, except the six that fetch a pinned source tree or its go.sum-verified modules.
 ARG GRAFANA_IMAGE=docker.io/grafana/grafana:13.3.2@sha256:81556409ba48b2b922e0adb69a2511337d8ba7578f11962eefa6149a2d815101
 ARG GO_IMAGE=docker.io/library/golang:1.27.4@sha256:205c7636d74e0ffbe3d007162df7d74f859f5a8c8322dfb9f907977686c126cf
 ARG VLOGS_DS_ZIP=https://github.com/VictoriaMetrics/victorialogs-datasource/releases/download/v0.34.0/victoriametrics-logs-datasource-v0.34.0.zip
 ARG VLOGS_DS_SHA256=sha256:6fc61446097a525e826f2ddb6746723f85447845c95a7b1a99624e84d4b2e237
 ARG ZLIB_APK=https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/zlib-1.4-r0.apk
 ARG ZLIB_SHA256=sha256:7b05bc778b8b25cd880835b40114182bd4d1581717504d0129c810c0a14291cb
-ARG LIBCRYPTO3_APK=https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/libcrypto3-3.5.9-r1.apk
-ARG LIBCRYPTO3_SHA256=sha256:042026082cc9bc7872d1baa81755c50efa70b05f03b5369fdc5f0a1303009720
-ARG LIBSSL3_APK=https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/libssl3-3.5.9-r1.apk
-ARG LIBSSL3_SHA256=sha256:18c5778cbe52e1991303f8531970b05d4e6e036ea08349322f7422f42a689dc7
+ARG LIBCRYPTO3_APK=https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/libcrypto3-3.5.10-r0.apk
+ARG LIBCRYPTO3_SHA256=sha256:4d83ddbbfb98473a7a203abcef0388a1ded210d9e08d9605cc3efb1f5904c817
+ARG LIBSSL3_APK=https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/libssl3-3.5.10-r0.apk
+ARG LIBSSL3_SHA256=sha256:f854b75592662f5cf4057386deda2af70b88cf24c688ab516c45bb08039534a4
+ARG BUSYBOX_APK=https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/busybox-1.37.0-r32.apk
+ARG BUSYBOX_SHA256=sha256:5aa726009dd00e4b0f07cc78b8ed7310c02dd628e2cc093cd8d2af577538b88b
+ARG BUSYBOX_BINSH_APK=https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/busybox-binsh-1.37.0-r32.apk
+ARG BUSYBOX_BINSH_SHA256=sha256:d07c503fd58968b3246c37a03084f053e58aaa81e7317a89983e603e93c30b8b
+ARG SSL_CLIENT_APK=https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/ssl_client-1.37.0-r32.apk
+ARG SSL_CLIENT_SHA256=sha256:4e3079af6bfb7ff406283fca446100744543defdbae4baa61b1787028e4d7739
 
 FROM ${GO_IMAGE} AS go
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
@@ -35,19 +44,41 @@ WORKDIR /src
 
 FROM ${GRAFANA_IMAGE} AS upstream
 
-# Grafana's server is upstream's binary, unchanged. The build fails unless upstream built it with
-# UPSTREAM_GO_VERSION from Grafana's server package, CGO off, with UPSTREAM_FIXED_MODULE at exactly
-# UPSTREAM_FIXED_VERSION and not replaced (a replaced module's dep line carries no hash), the version earlier
-# fc builds had to rebuild the server for. The rootfs stage checks the version, commit and branch it reports.
+# Grafana's server: the public release tag, whose commit carries both 13.3.2 security patches, with
+# UPSTREAM_PATCH_MODULE moved to UPSTREAM_PATCH_VERSION (patches/grafana-server.patch). Moving it raises 20
+# other modules in go.mod to the versions it requires, and the server links one module it did not link before
+# (cel.dev/cel-go, in go.sum only); the patch also adds the Level method the newer module's logger interface
+# needs, as upstream did on main (a3111f0d). Built with upstream's settings (CGO off, -trimpath, no tags:
+# `go version -m` on upstream's binary).
+# The moved modules are go.mod's new requirements and every module version go.sum gains. The build fails unless
+# the result is built by GO_VERSION, links UPSTREAM_PATCH_MODULE at the patched version and each moved module
+# at a version the patch added, and is otherwise built from exactly the modules, at exactly the versions and
+# hashes, of upstream's own binary.
+# `grafana server -v` reports the tag's commit and a branch that names the patch.
 FROM go AS server
-ARG UPSTREAM_GO_VERSION UPSTREAM_FIXED_MODULE UPSTREAM_FIXED_VERSION
+ARG UPSTREAM_REPO UPSTREAM_TAG UPSTREAM_COMMIT UPSTREAM_BUILD_STAMP UPSTREAM_PATCH_MODULE UPSTREAM_PATCH_VERSION \
+    UPSTREAM_GO_VERSION GO_VERSION
+RUN git -c advice.detachedHead=false clone --quiet --depth 1 --branch "${UPSTREAM_TAG}" "${UPSTREAM_REPO}" . \
+ && test "$(git rev-parse HEAD)" = "${UPSTREAM_COMMIT}"
+COPY patches/grafana-server.patch /tmp/deps.patch
+RUN --network=none git apply --check /tmp/deps.patch && git apply /tmp/deps.patch \
+ && test "$(git diff --numstat | tr '\t\n' '  ')" = "21 21 go.mod 47 0 go.sum 9 3 go.work.sum 6 0 pkg/services/authz/zanzana/logger/logger.go " \
+ && grep -qxP "\t${UPSTREAM_PATCH_MODULE} ${UPSTREAM_PATCH_VERSION} // @grafana/identity-access-team" go.mod
+RUN go list -deps ./pkg/cmd/grafana >/dev/null
 COPY --from=upstream /usr/share/grafana/bin/grafana /tmp/upstream
-RUN --network=none go version -m /tmp/upstream >/tmp/buildinfo \
- && test "$(head -n 1 /tmp/buildinfo)" = "/tmp/upstream: go${UPSTREAM_GO_VERSION}" \
- && grep -qxP "\tpath\tgithub.com/grafana/grafana/pkg/cmd/grafana" /tmp/buildinfo \
- && grep -qxP "\tbuild\tCGO_ENABLED=0" /tmp/buildinfo \
- && grep -cP "^\tdep\t${UPSTREAM_FIXED_MODULE}\t" /tmp/buildinfo | grep -qx 1 \
- && grep -cP "^\tdep\t${UPSTREAM_FIXED_MODULE}\t${UPSTREAM_FIXED_VERSION}\t" /tmp/buildinfo | grep -qx 1
+RUN --network=none GOPROXY=off go build -buildvcs=false -trimpath \
+      -ldflags "-X main.version=${UPSTREAM_TAG#v} -X main.commit=${UPSTREAM_COMMIT} -X main.buildBranch=${UPSTREAM_TAG}-fc-${UPSTREAM_PATCH_MODULE##*/}-${UPSTREAM_PATCH_VERSION} -X main.buildstamp=${UPSTREAM_BUILD_STAMP}" \
+      -o /out/grafana ./pkg/cmd/grafana \
+ && go version -m /out/grafana >/tmp/buildinfo && go version -m /tmp/upstream >/tmp/upstream-buildinfo \
+ && test "$(head -n 1 /tmp/buildinfo)" = "/out/grafana: go${GO_VERSION}" \
+ && test "$(head -n 1 /tmp/upstream-buildinfo)" = "/tmp/upstream: go${UPSTREAM_GO_VERSION}" \
+ && grep -qP "^\tdep\t${UPSTREAM_PATCH_MODULE}\t${UPSTREAM_PATCH_VERSION}\t" /tmp/buildinfo \
+ && { git diff -U0 go.mod | grep -oP '^\+\t\K\S+ \S+'; git diff -U0 go.sum | grep -oP '^\+\K\S+ [^ /]+(?= h1:)'; } | sort -u >/tmp/moved \
+ && test "$(git diff -U0 go.mod | grep -cP '^\+\t')" = 21 \
+ && awk -F'\t' 'NR == FNR { split($0, m, " "); ok[m[1] " " m[2]]; mod[m[1]]; next } $2 == "dep" && ($3 in mod) && !(($3 " " $4) in ok) { bad = 1 } END { exit bad }' /tmp/moved /tmp/buildinfo \
+ && norm() { tail -n +2 "$1" | awk -F'\t' 'NR == FNR { split($0, m, " "); mod[m[1]]; next } !($2 == "dep" && ($3 in mod))' /tmp/moved -; } \
+ && diff <(norm /tmp/upstream-buildinfo) <(norm /tmp/buildinfo) \
+ && test "$(git status --porcelain --untracked-files=all | tr '\n' ' ')" = " M go.mod  M go.sum  M go.work.sum  M pkg/services/authz/zanzana/logger/logger.go "
 
 # Jaeger data source backend: its release tag with golang.org/x/net moved to the fixed version.
 FROM go AS jaeger
@@ -92,33 +123,48 @@ RUN --network=none GOPROXY=off go build -tags arrow_json_stdlib \
  && test "$(git status --porcelain --untracked-files=no | tr '\n' ' ')" = " M go.mod  M go.sum "
 
 FROM upstream AS rootfs
-ARG UPSTREAM_TAG UPSTREAM_BUILD_COMMIT UPSTREAM_BUILD_BRANCH \
+ARG UPSTREAM_TAG UPSTREAM_COMMIT UPSTREAM_PATCH_MODULE UPSTREAM_PATCH_VERSION \
     VLOGS_DS_TAG JAEGER_DS_TAG VLOGS_DS_ZIP VLOGS_DS_SHA256 ZLIB_APK ZLIB_SHA256 \
-    LIBCRYPTO3_APK LIBCRYPTO3_SHA256 LIBSSL3_APK LIBSSL3_SHA256
+    LIBCRYPTO3_APK LIBCRYPTO3_SHA256 LIBSSL3_APK LIBSSL3_SHA256 BUSYBOX_APK BUSYBOX_SHA256 \
+    BUSYBOX_BINSH_APK BUSYBOX_BINSH_SHA256 SSL_CLIENT_APK SSL_CLIENT_SHA256
 USER root
 ADD --checksum=${VLOGS_DS_SHA256} ${VLOGS_DS_ZIP} /tmp/vlogs.zip
 ADD --checksum=${ZLIB_SHA256} ${ZLIB_APK} /tmp/zlib.apk
 ADD --checksum=${LIBCRYPTO3_SHA256} ${LIBCRYPTO3_APK} /tmp/libcrypto3.apk
 ADD --checksum=${LIBSSL3_SHA256} ${LIBSSL3_APK} /tmp/libssl3.apk
+ADD --checksum=${BUSYBOX_SHA256} ${BUSYBOX_APK} /tmp/busybox.apk
+ADD --checksum=${BUSYBOX_BINSH_SHA256} ${BUSYBOX_BINSH_APK} /tmp/busybox-binsh.apk
+ADD --checksum=${SSL_CLIENT_SHA256} ${SSL_CLIENT_APK} /tmp/ssl_client.apk
 COPY --from=jaeger /out/backend /tmp/jaeger-backend
 COPY --from=vlogs /out/backend /tmp/vlogs-backend
-COPY --from=server /tmp/buildinfo /tmp/server-buildinfo
+COPY --from=server /out/grafana /tmp/grafana-server
 # A rebuilt backend no longer matches its plugin's signed MANIFEST.txt, so the manifest goes and the two
 # plugins are allowed to load unsigned below. Nothing then checks their files at start, so both plugin
 # trees become root-owned and read-only for the Grafana user (upstream ships the bundled one world-writable).
 # The VictoriaLogs zip also carries backends for other platforms, which are removed.
 # apk writes the time of day into /var/log/apk.log; it is told not to, so that the image is reproducible.
+# The busybox packages go in with --no-scripts: their post-upgrade script would add a klogd user and group that
+# upstream's image does not have (and write the build's day into /etc/shadow), and their trigger would re-create
+# applet links the same 1.37.0 applet set already has. The build fails if an account file changes.
 # Upstream ships the entrypoint writable by group 0, the group of the Grafana user, who could then change
 # what the next start loads. It and the other paths upstream leaves writable outside the data, log and
 # temp directories become root-owned and read-only, and the build fails if any such path is left.
 RUN --network=none set -eu; \
     apklog="$(sha256sum /var/log/apk.log)"; \
     test "$(grafana --version)" = "grafana version ${UPSTREAM_TAG#v}"; \
-    test "$(grafana server -v)" = "Version ${UPSTREAM_TAG#v} (commit: ${UPSTREAM_BUILD_COMMIT}, branch: ${UPSTREAM_BUILD_BRANCH})"; \
+    cat /tmp/grafana-server >/usr/share/grafana/bin/grafana; \
+    test "$(grafana --version)" = "grafana version ${UPSTREAM_TAG#v}"; \
+    test "$(grafana server -v)" = "Version ${UPSTREAM_TAG#v} (commit: ${UPSTREAM_COMMIT}, branch: ${UPSTREAM_TAG}-fc-${UPSTREAM_PATCH_MODULE##*/}-${UPSTREAM_PATCH_VERSION})"; \
+    accounts="$(sha256sum /etc/passwd /etc/group /etc/shadow)"; \
     apk add --no-network --no-logfile /tmp/zlib.apk /tmp/libcrypto3.apk /tmp/libssl3.apk; \
+    apk add --no-network --no-logfile --no-scripts /tmp/busybox.apk /tmp/busybox-binsh.apk /tmp/ssl_client.apk; \
+    test "$(sha256sum /etc/passwd /etc/group /etc/shadow)" = "${accounts}"; \
     apk info -v | grep -qx "$(basename "${ZLIB_APK}" .apk)"; \
     apk info -v | grep -qx "$(basename "${LIBCRYPTO3_APK}" .apk)"; \
     apk info -v | grep -qx "$(basename "${LIBSSL3_APK}" .apk)"; \
+    apk info -v | grep -qx "$(basename "${BUSYBOX_APK}" .apk)"; \
+    apk info -v | grep -qx "$(basename "${BUSYBOX_BINSH_APK}" .apk)"; \
+    apk info -v | grep -qx "$(basename "${SSL_CLIENT_APK}" .apk)"; \
     test "$(sha256sum /var/log/apk.log)" = "${apklog}"; \
     cd /usr/share/grafana/data/plugins-bundled; \
     find . -mindepth 1 -maxdepth 1 ! -name canvas ! -name jaeger -exec rm -r {} +; \
@@ -143,13 +189,13 @@ RUN --network=none set -eu; \
     chown -R root:root /etc/grafana/provisioning /home/grafana /usr/share/grafana/.aws; \
     chmod -R u=rwX,go=rX /etc/grafana/provisioning /home/grafana /usr/share/grafana/.aws; \
     test -z "$(find / -xdev \( -path /proc -o -path /sys -o -path /dev -o -path /tmp -o -path /var/tmp -o -path /var/lib/grafana -o -path /var/log/grafana \) -prune -o ! -type l \( -user 472 -o -group 0 -perm -0020 -o -perm -0002 \) -print)"; \
-    rm /tmp/vlogs.zip /tmp/zlib.apk /tmp/libcrypto3.apk /tmp/libssl3.apk /tmp/jaeger-backend /tmp/vlogs-backend /tmp/server-buildinfo
+    rm /tmp/vlogs.zip /tmp/zlib.apk /tmp/libcrypto3.apk /tmp/libssl3.apk /tmp/busybox.apk /tmp/busybox-binsh.apk /tmp/ssl_client.apk /tmp/jaeger-backend /tmp/vlogs-backend /tmp/grafana-server
 
 # One layer holds the whole final file system, so the removed files are not in the image at all.
 # (WORKDIR below adds a second, empty layer.)
 FROM scratch AS grafana
-ARG GRAFANA_IMAGE UPSTREAM_REPO UPSTREAM_TAG UPSTREAM_COMMIT UPSTREAM_BUILD_COMMIT UPSTREAM_GO_VERSION \
-    UPSTREAM_FIXED_MODULE UPSTREAM_FIXED_VERSION VLOGS_DS_REPO VLOGS_DS_TAG VLOGS_DS_COMMIT VLOGS_DS_FIX_COMMIT \
+ARG GRAFANA_IMAGE UPSTREAM_REPO UPSTREAM_TAG UPSTREAM_COMMIT UPSTREAM_FIX_COMMIT \
+    UPSTREAM_PATCH_MODULE UPSTREAM_PATCH_VERSION VLOGS_DS_REPO VLOGS_DS_TAG VLOGS_DS_COMMIT VLOGS_DS_FIX_COMMIT \
     JAEGER_DS_REPO JAEGER_DS_TAG JAEGER_DS_COMMIT JAEGER_DS_FIX_COMMIT XNET_VERSION COMPRESS_VERSION \
     GO_VERSION FC_REVISION FC_COMMIT CREATED DOCS_URL
 COPY --from=rootfs / /
@@ -190,7 +236,7 @@ LABEL org.opencontainers.image.source="https://github.com/FigureCollecting/store
       org.opencontainers.image.version="${UPSTREAM_TAG}-${FC_REVISION}" \
       org.opencontainers.image.created="${CREATED}" \
       org.opencontainers.image.title="grafana" \
-      org.opencontainers.image.description="Grafana OSS ${UPSTREAM_TAG} (upstream's server: Go ${UPSTREAM_GO_VERSION}, ${UPSTREAM_FIXED_MODULE} ${UPSTREAM_FIXED_VERSION}), with victoriametrics-logs-datasource ${VLOGS_DS_TAG} and Jaeger ${JAEGER_DS_TAG}, their backends rebuilt with Go ${GO_VERSION} and fixed dependencies; unused data sources removed" \
+      org.opencontainers.image.description="Grafana OSS ${UPSTREAM_TAG}, server rebuilt with ${UPSTREAM_PATCH_MODULE} ${UPSTREAM_PATCH_VERSION}, with victoriametrics-logs-datasource ${VLOGS_DS_TAG} and Jaeger ${JAEGER_DS_TAG}, their backends rebuilt with Go ${GO_VERSION} and fixed dependencies; unused data sources removed" \
       org.opencontainers.image.documentation="${DOCS_URL}" \
       org.opencontainers.image.licenses="AGPL-3.0-only" \
       org.opencontainers.image.vendor="FigureCollecting" \
@@ -198,7 +244,8 @@ LABEL org.opencontainers.image.source="https://github.com/FigureCollecting/store
       com.figurecollecting.upstream.source="${UPSTREAM_REPO}" \
       com.figurecollecting.upstream.tag="${UPSTREAM_TAG}" \
       com.figurecollecting.upstream.commit="${UPSTREAM_COMMIT}" \
-      com.figurecollecting.upstream.build-commit="${UPSTREAM_BUILD_COMMIT}" \
+      com.figurecollecting.upstream.patch="${UPSTREAM_PATCH_MODULE} ${UPSTREAM_PATCH_VERSION}" \
+      com.figurecollecting.upstream.fix-commit="${UPSTREAM_FIX_COMMIT}" \
       com.figurecollecting.go.version="${GO_VERSION}" \
       com.figurecollecting.x-net.version="${XNET_VERSION}" \
       com.figurecollecting.compress.version="${COMPRESS_VERSION}" \

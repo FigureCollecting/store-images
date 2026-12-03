@@ -1,6 +1,6 @@
 """The Tailscale rebuild: upstream's image with its three binaries rebuilt from the release tag with the fixed
-golang.org/x/net and klauspost/compress, and Alpine's zlib, libcrypto3 and libssl3 moved to the fixed packages.
-Nothing else changes."""
+golang.org/x/net and klauspost/compress, and Alpine's zlib, libcrypto3, libssl3, busybox, busybox-binsh and
+ssl_client moved to the fixed packages. Nothing else changes."""
 import os
 import re
 import sys
@@ -20,13 +20,28 @@ XNET_FLOOR = (0, 62, 0)
 COMPRESS_FLOOR = (1, 20, 2)
 ZLIB_FIXED = "1.4-r0"
 # OpenSSL: the scan gate on 2026-11-25 reports CVE-2026-124709 (trivy, fixed in 3.5.9-r2) and four CVEs fixed in
-# 3.5.9-r1 (grype) on upstream's 3.5.9-r0.
-OPENSSL_FIXED = "3.5.9-r2"
+# 3.5.9-r1 (grype) on upstream's 3.5.9-r0; on 2026-12-02 trivy reports CVE-2026-107494, fixed in 3.5.10-r0.
+OPENSSL_FIXED = "3.5.10-r0"
+# busybox: on 2026-12-02 trivy reports CVE-2026-140044 in busybox, busybox-binsh and ssl_client 1.37.0-r20 (one
+# source package), fixed in 1.37.0-r21 in Alpine 3.22.
+BUSYBOX_FIXED = "1.37.0-r21"
 # The Alpine packages moved to pinned files, each with its fixed version.
-PACKAGES = {"zlib": ZLIB_FIXED, "libcrypto3": OPENSSL_FIXED, "libssl3": OPENSSL_FIXED}
+PACKAGES = {"zlib": ZLIB_FIXED, "libcrypto3": OPENSSL_FIXED, "libssl3": OPENSSL_FIXED,
+            "busybox": BUSYBOX_FIXED, "busybox-binsh": BUSYBOX_FIXED, "ssl_client": BUSYBOX_FIXED}
+APK_FILES = " ".join(f"/tmp/{name}.apk" for name in PACKAGES)
+# busybox's post-upgrade script adds a klogd user and group, which upstream's image does not have, and writes the
+# day of the build into /etc/shadow; its trigger re-creates the applet links, which the same 1.37.0 applet set
+# already has. So the three busybox packages go in with --no-scripts, and only they do.
+LIBS = "/tmp/zlib.apk /tmp/libcrypto3.apk /tmp/libssl3.apk"
+BUSYBOX = "/tmp/busybox.apk /tmp/busybox-binsh.apk /tmp/ssl_client.apk"
 # FC_REVISIONs already published to ghcr.io/figurecollecting/tailscale; a tag is never overwritten, so a change to
 # what the image holds needs a revision not in this list.
-PUBLISHED_REVISIONS = ("fc1",)  # fc1: 2026-11-23, OpenSSL still upstream's 3.5.9-r0
+PUBLISHED_REVISIONS = ("fc1", "fc2")  # fc1: 2026-11-23, OpenSSL upstream's 3.5.9-r0; fc2: 2026-11-25, 3.5.9-r2
+
+
+def var(name):
+    """The Dockerfile ARG prefix of a package: busybox-binsh -> BUSYBOX_BINSH."""
+    return name.upper().replace("-", "_")
 BINARIES = ("tailscale", "tailscaled", "containerboot")
 
 
@@ -226,22 +241,25 @@ class RuntimeStageTest(unittest.TestCase):
         self.assertIn('test "$(tailscaled --version)" = "${want}"', run[0])
         self.assertIn('test "$(tailscale version)" = "${want}"', run[0])
         self.assertIn("-dirty", read("scripts/smoke-tailscale.sh"))
-        self.assertIn("rm -r /tmp/out /tmp/zlib.apk /tmp/libcrypto3.apk /tmp/libssl3.apk", run[0])
+        self.assertIn(f"rm -r /tmp/out {APK_FILES}", run[0])
 
     def test_the_alpine_packages_are_pinned_files_at_the_fixed_versions(self):
         run = next(a for k, a in self.rootfs if k == "RUN")
-        self.assertIn("apk add --no-network /tmp/zlib.apk /tmp/libcrypto3.apk /tmp/libssl3.apk", run)
+        self.assertIn(f"apk add --no-network {LIBS};", run)
+        self.assertIn(f"apk add --no-network --no-scripts {BUSYBOX};", run)
+        self.assertEqual(run.count("--no-scripts"), 1)
+        self.assertEqual(run.count("apk add "), 2)
         args = next(a for k, a in self.rootfs if k == "ARG").split()
         for name, fixed in PACKAGES.items():
-            var = name.upper()
+            v = var(name)
             with self.subTest(package=name):
-                self.assertRegex(self.text, rf"(?m)^ARG {var}_APK=https://dl-cdn\.alpinelinux\.org/alpine/v3\.22/main/"
+                self.assertRegex(self.text, rf"(?m)^ARG {v}_APK=https://dl-cdn\.alpinelinux\.org/alpine/v3\.22/main/"
                                             rf"x86_64/{name}-{re.escape(fixed)}\.apk$")
-                self.assertRegex(self.text, rf"(?m)^ARG {var}_SHA256=sha256:[0-9a-f]{{64}}$")
-                self.assertIn(f"{var}_APK", args)
-                self.assertIn(f"{var}_SHA256", args)
-                self.assertIn(("ADD", f"--checksum=${{{var}_SHA256}} ${{{var}_APK}} /tmp/{name}.apk"), self.rootfs)
-                self.assertIn(f'apk info -v | grep -qx "$(basename "${{{var}_APK}}" .apk)"', run)
+                self.assertRegex(self.text, rf"(?m)^ARG {v}_SHA256=sha256:[0-9a-f]{{64}}$")
+                self.assertIn(f"{v}_APK", args)
+                self.assertIn(f"{v}_SHA256", args)
+                self.assertIn(("ADD", f"--checksum=${{{v}_SHA256}} ${{{v}_APK}} /tmp/{name}.apk"), self.rootfs)
+                self.assertIn(f'apk info -v | grep -qx "$(basename "${{{v}_APK}}" .apk)"', run)
         # The fixed packages go in after the binaries are checked, before the stage's files are removed.
         self.assertLess(run.index('test "$(tailscale version)" = "${want}"'), run.index("apk add --no-network"))
         self.assertLess(run.index("apk add --no-network"), run.index("rm -r /tmp/out"))
@@ -252,6 +270,13 @@ class RuntimeStageTest(unittest.TestCase):
                for name in ("libcrypto3", "libssl3")}
         self.assertTrue(all(apk.values()), apk)
         self.assertEqual(apk["libcrypto3"].group(1), apk["libssl3"].group(1))
+
+    def test_the_three_busybox_packages_come_from_one_build(self):
+        # busybox, busybox-binsh and ssl_client are one source package; apk refuses a mixed set.
+        apk = {name: re.search(rf"(?m)^ARG {var(name)}_APK=\S+/{name}-(\S+)\.apk$", self.text)
+               for name in ("busybox", "busybox-binsh", "ssl_client")}
+        self.assertTrue(all(apk.values()), apk)
+        self.assertEqual(len({m.group(1) for m in apk.values()}), 1, apk)
 
     def test_the_image_is_one_layer_with_upstreams_runtime_settings(self):
         # Upstream's image: no user (the deployment sets one), Cmd containerboot, no entrypoint, PATH, workdir /.
@@ -277,14 +302,12 @@ class RuntimeStageTest(unittest.TestCase):
                      'com.figurecollecting.x-net.fix-commit="${XNET_FIX_COMMIT}"',
                      'com.figurecollecting.compress.version="${COMPRESS_VERSION}"',
                      'com.figurecollecting.compress.fix-commit="${COMPRESS_FIX_COMMIT}"',
-                     'com.figurecollecting.zlib.package="${ZLIB_APK}"',
-                     'com.figurecollecting.libcrypto3.package="${LIBCRYPTO3_APK}"',
-                     'com.figurecollecting.libssl3.package="${LIBSSL3_APK}"'):
+                     *(f'com.figurecollecting.{name}.package="${{{var(name)}_APK}}"' for name in PACKAGES)):
             with self.subTest(label=want):
                 self.assertIn(want, label)
         args = next(a for k, a in self.final if k == "ARG").split()
-        for var in ("ZLIB_APK", "LIBCRYPTO3_APK", "LIBSSL3_APK"):
-            self.assertIn(var, args)
+        for name in PACKAGES:
+            self.assertIn(f"{var(name)}_APK", args)
 
 
 class SmokeTest(unittest.TestCase):
@@ -307,10 +330,10 @@ class SmokeTest(unittest.TestCase):
 
     def test_the_smoke_checks_versions_modules_packages_and_the_file_system(self):
         for want in ("check version ", "check config ", "check labels ", "check packages ", "check rootfs ",
-                     "for pkg in zlib libcrypto3 libssl3; do",
-                     "com.figurecollecting.libcrypto3.package $LIBCRYPTO3_APK",
-                     "com.figurecollecting.libssl3.package $LIBSSL3_APK",
-                     r"(usr/)?lib/lib(crypto|ssl)\.so\.",
+                     f"for pkg in {' '.join(PACKAGES)}; do",
+                     *(f"com.figurecollecting.{name}.package ${var(name)}_APK" for name in PACKAGES),
+                     r"(usr/)?lib/lib(crypto|ssl)\.so\.", r"bin/busybox", r"usr/bin/ssl_client",
+                     "check rootfs \"bin/busybox changed",
                      "check boot ", "check buildinfo ",
                      "dep[[:space:]]+golang.org/x/net[[:space:]]+${XNET_VERSION}[[:space:]]",
                      "dep[[:space:]]+github.com/klauspost/compress[[:space:]]+${COMPRESS_VERSION}[[:space:]]",
@@ -331,7 +354,8 @@ class ReadmeTest(unittest.TestCase):
         for want in (f"`{XNET}` {env['XNET_VERSION']}", f"`{COMPRESS}` {env['COMPRESS_VERSION']}",
                      f"zlib {ZLIB_FIXED}", "CVE-2026-78661", "CVE-2026-116591", "CVE-2026-4738",
                      f"ghcr.io/figurecollecting/tailscale:{env['UPSTREAM_TAG']}-{env['FC_REVISION']}",
-                     "Delete the recipe", f"libcrypto3 and libssl3 {OPENSSL_FIXED}", "CVE-2026-124709"):
+                     "Delete the recipe", f"libcrypto3 and libssl3 {OPENSSL_FIXED}", "CVE-2026-124709",
+                     "CVE-2026-107494", f"busybox, busybox-binsh and ssl_client {BUSYBOX_FIXED}", "CVE-2026-140044"):
             with self.subTest(want=want):
                 self.assertIn(want, readme)
         self.assertNotIn("OpenSSL stays upstream's", readme)
