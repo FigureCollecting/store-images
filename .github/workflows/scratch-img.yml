@@ -2,13 +2,12 @@ name: scratch-img
 # Temporary: scratch branches only, never merged. Two clean builds, file system differences, store rollback.
 on:
   push:
-    branches: ["scratch/img-*"]
+    branches: ["tmp/two-*"]
 permissions: {}
 env:
   BUILDKIT_IMAGE: docker.io/moby/buildkit:v0.34.1@sha256:99368f3e46177c6405b9740e4461d91cee004128daeecca78d4ceac50ec1da5c
 jobs:
   twice:
-    if: github.ref_name != 'scratch/img-valkey'
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -18,7 +17,7 @@ jobs:
           persist-credentials: false
       - name: Which image
         run: |
-          app=${GITHUB_REF_NAME#scratch/img-}
+          app=${GITHUB_REF_NAME#tmp/two-}
           case $app in
             victoria-traces) p=ghcr.io/figurecollecting/victoria-traces:v0.13.0-fc1@sha256:7ecf3ad86e8456c651577d8757996c13cd962a7d11ceef195216cd85e4d0088f ;;
             tailscale) p=ghcr.io/figurecollecting/tailscale:v1.104.7-fc2@sha256:f6e8770a9b61c6ba8e54971a8f180a5545e8b9ae664f3a52dbb73a7b00d8c61d ;;
@@ -39,6 +38,7 @@ jobs:
       - name: Differences from the published image
         run: |
           img=$(docker load -i "$RUNNER_TEMP/1.tar" | sed -n 's/^Loaded image: //p')
+          echo "IMG=$img" >> "$GITHUB_ENV"
           docker pull -q "$PUBLISHED"
           o=$(docker create --network none "$PUBLISHED" x); n=$(docker create --network none "$img" x)
           docker export "$o" > "$RUNNER_TEMP/o.tar"; docker export "$n" > "$RUNNER_TEMP/n.tar"
@@ -49,15 +49,15 @@ jobs:
           config() { docker image inspect --format '{{json .Config}}' "$1" | jq -cS 'del(.Labels)'; }
           diff <(config "$PUBLISHED") <(config "$img") && echo "CONFIG $APP: identical but for labels"
       - name: Rollback, VictoriaTraces
-        if: github.ref_name == 'scratch/img-victoria-traces'
-        run: scratch/rollback.sh traces "$PUBLISHED" "$(docker load -i "$RUNNER_TEMP/1.tar" | sed -n 's/^Loaded image: //p')"
+        if: github.ref_name == 'tmp/two-victoria-traces'
+        run: scratch/rollback.sh traces "$PUBLISHED" "$IMG"
       - name: Rollback, VictoriaLogs v1.54.0 and v1.56.0
-        if: always() && github.ref_name == 'scratch/img-victoria-traces'
+        if: always() && github.ref_name == 'tmp/two-victoria-traces'
         run: |
           scratch/rollback.sh logs docker.io/victoriametrics/victoria-logs:v1.54.0@sha256:ee4e820cac3721f5f5d91641b950c22439593adc4224f9655e5333d5a84c1dfe \
             docker.io/victoriametrics/victoria-logs:v1.56.0@sha256:66f069eca6c23ac2480e4344df62e70875834d90659d54897ab8ab46380ab673
       - name: Upstream's v1.104.7 through the gate
-        if: github.ref_name == 'scratch/img-tailscale'
+        if: github.ref_name == 'tmp/two-tailscale'
         run: |
           . images/tailscale.env
           scripts/scan.sh upstream-tailscale "$UPSTREAM_IMAGE" "$RUNNER_TEMP/up" || true
