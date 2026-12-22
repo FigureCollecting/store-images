@@ -8,8 +8,9 @@
 # the build; `tailscaled --version` and `tailscale version` print what upstream's image prints, with -dirty
 # appended to the commit (the tree the build came from has a changed go.mod and go.sum); the
 # three binaries are built by the pinned Go from the tag's commit with upstream's settings and carry the two
-# moved modules at the pinned versions; zlib, libcrypto3 and libssl3 are the fixed packages; against upstream's
-# file system only the three binaries, those packages' libraries and apk's records differ; and containerboot
+# moved modules at the pinned versions; zlib, libcrypto3, libssl3, busybox, busybox-binsh and ssl_client are the
+# fixed packages; against upstream's file system only the three binaries, those packages' files and apk's records
+# differ; and containerboot
 # starts tailscaled as the
 # deployments run it (uid 10001, read-only root, no capabilities, userspace networking) and the daemon answers
 # on its socket that it needs a login. containerboot has no --help: it reads its settings from TS_* variables.
@@ -21,6 +22,9 @@ GO_IMAGE=$(sed -n 's/^ARG GO_IMAGE=//p' "$ROOT/Dockerfile.tailscale")
 ZLIB_APK=$(sed -n 's/^ARG ZLIB_APK=//p' "$ROOT/Dockerfile.tailscale")
 LIBCRYPTO3_APK=$(sed -n 's/^ARG LIBCRYPTO3_APK=//p' "$ROOT/Dockerfile.tailscale")
 LIBSSL3_APK=$(sed -n 's/^ARG LIBSSL3_APK=//p' "$ROOT/Dockerfile.tailscale")
+BUSYBOX_APK=$(sed -n 's/^ARG BUSYBOX_APK=//p' "$ROOT/Dockerfile.tailscale")
+BUSYBOX_BINSH_APK=$(sed -n 's/^ARG BUSYBOX_BINSH_APK=//p' "$ROOT/Dockerfile.tailscale")
+SSL_CLIENT_APK=$(sed -n 's/^ARG SSL_CLIENT_APK=//p' "$ROOT/Dockerfile.tailscale")
 [ $# -eq 2 ] || { echo "usage: $0 <app> <image.tar | image-ref>" >&2; exit 2; }
 app=$1 target=$2
 [ -f "$ROOT/images/$app.env" ] || { echo "no image definition images/$app.env" >&2; exit 2; }
@@ -72,6 +76,9 @@ com.figurecollecting.compress.version $COMPRESS_VERSION
 com.figurecollecting.zlib.package $ZLIB_APK
 com.figurecollecting.libcrypto3.package $LIBCRYPTO3_APK
 com.figurecollecting.libssl3.package $LIBSSL3_APK
+com.figurecollecting.busybox.package $BUSYBOX_APK
+com.figurecollecting.busybox-binsh.package $BUSYBOX_BINSH_APK
+com.figurecollecting.ssl_client.package $SSL_CLIENT_APK
 EOF
 
 # The version stamps are upstream's: both tools print what upstream's image prints, with one mark. tailscale
@@ -88,8 +95,8 @@ for tool in "tailscaled --version" "tailscale version"; do
 done
 
 docker run --rm --network none "$img" apk info -v >"$work/packages" 2>/dev/null
-for pkg in zlib libcrypto3 libssl3; do
-  pinned="${pkg^^}_APK"
+for pkg in zlib libcrypto3 libssl3 busybox busybox-binsh ssl_client; do
+  pinned="${pkg^^}_APK" pinned="${pinned//-/_}"
   installed=$(grep -E "^$pkg-[0-9]" "$work/packages")
   check packages "installed package '${installed}'" test -n "${!pinned}" -a "$installed" = "$(basename "${!pinned}" .apk)"
 done
@@ -129,13 +136,13 @@ others=$(grep -E 'dep[[:space:]]+(golang.org/x/net|github.com/klauspost/compress
   | grep -cvE "(golang.org/x/net[[:space:]]+${XNET_VERSION}|github.com/klauspost/compress[[:space:]]+${COMPRESS_VERSION})[[:space:]]")
 check buildinfo "$others lines carry either module at another version" test "$others" = 0
 
-# Against upstream's file system, only the three binaries, the moved packages' libraries (zlib's; OpenSSL's two
-# libraries, engines and legacy provider) and apk's records may differ.
+# Against upstream's file system, only the three binaries, the moved packages' files (zlib's library; OpenSSL's
+# two libraries, engines and legacy provider; bin/busybox and usr/bin/ssl_client) and apk's records may differ.
 docker export "$name-ours" >"$work/ours.tar" 2>/dev/null
 docker export "$name-upstream" >"$work/upstream.tar" 2>/dev/null
 python3 "$ROOT/scripts/rootfs_diff.py" "$work/upstream.tar" "$work/ours.tar" >"$work/rootfs" 2>&1
 rootfs_rc=$?
-expected='^changed usr/local/bin/(tailscale|tailscaled|containerboot)$|^(added|removed|changed) (usr/)?lib/libz\.so\.[0-9.]+$|^changed usr/lib/(lib(crypto|ssl)\.so\.3|engines-3/[a-z_]+\.so|ossl-modules/legacy\.so)$|^changed (lib/apk/db/(installed|scripts\.tar|triggers)|etc/apk/world)$'
+expected='^changed usr/local/bin/(tailscale|tailscaled|containerboot)$|^(added|removed|changed) (usr/)?lib/libz\.so\.[0-9.]+$|^changed usr/lib/(lib(crypto|ssl)\.so\.3|engines-3/[a-z_]+\.so|ossl-modules/legacy\.so)$|^changed (bin/busybox|usr/bin/ssl_client)$|^changed (lib/apk/db/(installed|scripts\.tar|triggers)|etc/apk/world)$'
 unexpected=$(grep -cvE "$expected" "$work/rootfs")
 binaries=$(grep -cE '^changed usr/local/bin/(tailscale|tailscaled|containerboot)$' "$work/rootfs")
 check rootfs "$(grep -c . "$work/rootfs") paths differ from upstream's image, $unexpected unexpected: $(tr '\n' ';' <"$work/rootfs" | cut -c1-600)" \
@@ -143,6 +150,9 @@ check rootfs "$(grep -c . "$work/rootfs") paths differ from upstream's image, $u
 check rootfs "zlib's library changed: $(grep -cE ' (usr/)?lib/libz\.so\.' "$work/rootfs") lines" grep -qE ' (usr/)?lib/libz\.so\.' "$work/rootfs"
 openssl=$(grep -cE '^changed (usr/)?lib/lib(crypto|ssl)\.so\.3$' "$work/rootfs")
 check rootfs "OpenSSL's two libraries changed: $openssl lines" test "$openssl" = 2
+# ssl_client's bytes may not change between two builds of one busybox release; busybox's must.
+busybox=$(grep -cE '^changed bin/busybox$' "$work/rootfs")
+check rootfs "bin/busybox changed: $busybox lines" test "$busybox" = 1
 
 # As the deployments run it: containerboot starts tailscaled, which answers on its socket and has no login.
 docker run -d --name "$name" --network none --user 10001:10001 --read-only --cap-drop ALL --security-opt no-new-privileges --memory 512m --tmpfs /tmp --tmpfs /var/lib/tailscale:uid=10001,gid=10001,mode=0700 --tmpfs /var/run/tailscale:uid=10001,gid=10001,mode=0700 -e TS_USERSPACE=true -e TS_KUBE_SECRET= -e TS_SOCKET=/var/run/tailscale/tailscaled.sock -e TS_STATE_DIR=/var/lib/tailscale/state -e TS_AUTH_ONCE=true -e TS_HOSTNAME=smoke -e TS_NO_LOGS_NO_SUPPORT=true "$img" >/dev/null

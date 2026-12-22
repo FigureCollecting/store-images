@@ -4,7 +4,8 @@
 #     go.sum only), using upstream's toolchain (Tailscale's fork of Go at the revision the tag's
 #     go.toolchain.rev names), upstream's build tags, CGO off, -trimpath and upstream's version stamps
 #     (the tools report upstream's version, and upstream's commit with -dirty appended);
-#   - Alpine's zlib, libcrypto3 and libssl3 moved to the fixed packages (pinned files, sha256-verified).
+#   - Alpine's zlib, libcrypto3, libssl3, busybox, busybox-binsh and ssl_client moved to the fixed packages
+#     (pinned files, sha256-verified).
 # Everything else is upstream's files and settings: the same command, no entrypoint, no user (a deployment sets
 # one, as it does for upstream's image). The whole file system is one layer, so the replaced binaries and the
 # old packages are in no layer (a second layer, from WORKDIR, is empty).
@@ -21,10 +22,16 @@ ARG TS_GO_TARBALL=https://github.com/tailscale/go/releases/download/build-163531
 ARG TS_GO_SHA256=sha256:366968d5a7a240585533149572b8becc9bac8d9e6ff2712a4865a21c16b9f814
 ARG ZLIB_APK=https://dl-cdn.alpinelinux.org/alpine/v3.22/main/x86_64/zlib-1.4-r0.apk
 ARG ZLIB_SHA256=sha256:a271d6491037f7037010ac98b40f7d2b81c733f425b20294ee771b6ed7571038
-ARG LIBCRYPTO3_APK=https://dl-cdn.alpinelinux.org/alpine/v3.22/main/x86_64/libcrypto3-3.5.9-r2.apk
-ARG LIBCRYPTO3_SHA256=sha256:931ac2f8cd696a47221b6317f650eb5e0ed5bf8f04d34ae7b9573027801d3544
-ARG LIBSSL3_APK=https://dl-cdn.alpinelinux.org/alpine/v3.22/main/x86_64/libssl3-3.5.9-r2.apk
-ARG LIBSSL3_SHA256=sha256:678f241a05f34858762790eac31599def62e3963702d13c62b0aa4720681fea1
+ARG LIBCRYPTO3_APK=https://dl-cdn.alpinelinux.org/alpine/v3.22/main/x86_64/libcrypto3-3.5.10-r0.apk
+ARG LIBCRYPTO3_SHA256=sha256:762d658b351f5854816a2586af41b0f260797359208c29bf211aabf592829ae9
+ARG LIBSSL3_APK=https://dl-cdn.alpinelinux.org/alpine/v3.22/main/x86_64/libssl3-3.5.10-r0.apk
+ARG LIBSSL3_SHA256=sha256:15d086380f44305b1d40ebed3baeaa27985a7db03045dc0c0e3f586baac71da6
+ARG BUSYBOX_APK=https://dl-cdn.alpinelinux.org/alpine/v3.22/main/x86_64/busybox-1.37.0-r21.apk
+ARG BUSYBOX_SHA256=sha256:24beea10e625112dce3cec6cfedffa016416e5ad6a24abb81ab90563fc814f05
+ARG BUSYBOX_BINSH_APK=https://dl-cdn.alpinelinux.org/alpine/v3.22/main/x86_64/busybox-binsh-1.37.0-r21.apk
+ARG BUSYBOX_BINSH_SHA256=sha256:f6fba07eb9d3bcab3c7e07db5edf84241e2aca04064b4f28d113038bb230770d
+ARG SSL_CLIENT_APK=https://dl-cdn.alpinelinux.org/alpine/v3.22/main/x86_64/ssl_client-1.37.0-r21.apk
+ARG SSL_CLIENT_SHA256=sha256:ed2258c6b66e253d6af00ebd863901f61bc7f69577fd4c1c7aaaeeab747f36ab
 
 FROM ${UPSTREAM_IMAGE} AS upstream
 
@@ -79,14 +86,20 @@ RUN --network=none GOPROXY=off go build -trimpath -tags ts_kube,ts_package_conta
  && test "$(git status --porcelain --untracked-files=all --ignored | tr '\n' ' ')" = " M go.mod  M go.sum "
 
 # Upstream's file system with the three binaries replaced in place (same owner, mode and file time as upstream's)
-# and zlib, libcrypto3 and libssl3 upgraded from the pinned files. The rebuilt tools must print exactly what
-# upstream's print, with one mark: tailscale appends -dirty to the commit when the build's tree was modified, as
-# go.mod and go.sum are.
+# and zlib, libcrypto3, libssl3, busybox, busybox-binsh and ssl_client upgraded from the pinned files. The rebuilt
+# tools must print exactly what upstream's print, with one mark: tailscale appends -dirty to the commit when the
+# build's tree was modified, as go.mod and go.sum are. The busybox packages go in with --no-scripts: their
+# post-upgrade script would add a klogd user and group that upstream's image does not have (and write the build's
+# day into /etc/shadow), and their trigger would re-create applet links the same 1.37.0 applet set already has.
 FROM upstream AS rootfs
-ARG UPSTREAM_COMMIT ZLIB_APK ZLIB_SHA256 LIBCRYPTO3_APK LIBCRYPTO3_SHA256 LIBSSL3_APK LIBSSL3_SHA256
+ARG UPSTREAM_COMMIT ZLIB_APK ZLIB_SHA256 LIBCRYPTO3_APK LIBCRYPTO3_SHA256 LIBSSL3_APK LIBSSL3_SHA256 \
+    BUSYBOX_APK BUSYBOX_SHA256 BUSYBOX_BINSH_APK BUSYBOX_BINSH_SHA256 SSL_CLIENT_APK SSL_CLIENT_SHA256
 ADD --checksum=${ZLIB_SHA256} ${ZLIB_APK} /tmp/zlib.apk
 ADD --checksum=${LIBCRYPTO3_SHA256} ${LIBCRYPTO3_APK} /tmp/libcrypto3.apk
 ADD --checksum=${LIBSSL3_SHA256} ${LIBSSL3_APK} /tmp/libssl3.apk
+ADD --checksum=${BUSYBOX_SHA256} ${BUSYBOX_APK} /tmp/busybox.apk
+ADD --checksum=${BUSYBOX_BINSH_SHA256} ${BUSYBOX_BINSH_APK} /tmp/busybox-binsh.apk
+ADD --checksum=${SSL_CLIENT_SHA256} ${SSL_CLIENT_APK} /tmp/ssl_client.apk
 COPY --from=build /out/ /tmp/out/
 RUN --network=none set -eu; \
     upstream_version="$(tailscaled --version)"; \
@@ -102,16 +115,21 @@ RUN --network=none set -eu; \
     test "$(tailscaled --version)" = "${want}"; \
     test "$(tailscale version)" = "${want}"; \
     apk add --no-network /tmp/zlib.apk /tmp/libcrypto3.apk /tmp/libssl3.apk; \
+    apk add --no-network --no-scripts /tmp/busybox.apk /tmp/busybox-binsh.apk /tmp/ssl_client.apk; \
     apk info -v | grep -qx "$(basename "${ZLIB_APK}" .apk)"; \
     apk info -v | grep -qx "$(basename "${LIBCRYPTO3_APK}" .apk)"; \
     apk info -v | grep -qx "$(basename "${LIBSSL3_APK}" .apk)"; \
-    rm -r /tmp/out /tmp/zlib.apk /tmp/libcrypto3.apk /tmp/libssl3.apk
+    apk info -v | grep -qx "$(basename "${BUSYBOX_APK}" .apk)"; \
+    apk info -v | grep -qx "$(basename "${BUSYBOX_BINSH_APK}" .apk)"; \
+    apk info -v | grep -qx "$(basename "${SSL_CLIENT_APK}" .apk)"; \
+    rm -r /tmp/out /tmp/zlib.apk /tmp/libcrypto3.apk /tmp/libssl3.apk /tmp/busybox.apk /tmp/busybox-binsh.apk /tmp/ssl_client.apk
 
 # One layer holds the whole final file system, so the replaced files are not in the image at all.
 # (WORKDIR below adds a second, empty layer.)
 FROM scratch AS tailscale
 ARG UPSTREAM_IMAGE UPSTREAM_REPO UPSTREAM_TAG UPSTREAM_COMMIT GO_VERSION TS_GO_REV XNET_VERSION XNET_FIX_COMMIT \
-    COMPRESS_VERSION COMPRESS_FIX_COMMIT ZLIB_APK LIBCRYPTO3_APK LIBSSL3_APK FC_REVISION FC_COMMIT CREATED DOCS_URL
+    COMPRESS_VERSION COMPRESS_FIX_COMMIT ZLIB_APK LIBCRYPTO3_APK LIBSSL3_APK BUSYBOX_APK BUSYBOX_BINSH_APK \
+    SSL_CLIENT_APK FC_REVISION FC_COMMIT CREATED DOCS_URL
 COPY --from=rootfs / /
 # Upstream's runtime settings, restated because the image starts from scratch.
 ENV PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
@@ -120,7 +138,7 @@ LABEL org.opencontainers.image.source="https://github.com/FigureCollecting/store
       org.opencontainers.image.version="${UPSTREAM_TAG}-${FC_REVISION}" \
       org.opencontainers.image.created="${CREATED}" \
       org.opencontainers.image.title="tailscale" \
-      org.opencontainers.image.description="Tailscale ${UPSTREAM_TAG}: upstream's image with its binaries rebuilt with golang.org/x/net ${XNET_VERSION} and klauspost/compress ${COMPRESS_VERSION}, and Alpine's zlib, libcrypto3 and libssl3 moved to the fixed packages; no other change" \
+      org.opencontainers.image.description="Tailscale ${UPSTREAM_TAG}: upstream's image with its binaries rebuilt with golang.org/x/net ${XNET_VERSION} and klauspost/compress ${COMPRESS_VERSION}, and Alpine's zlib, libcrypto3, libssl3, busybox, busybox-binsh and ssl_client moved to the fixed packages; no other change" \
       org.opencontainers.image.documentation="${DOCS_URL}" \
       org.opencontainers.image.licenses="BSD-3-Clause" \
       org.opencontainers.image.vendor="FigureCollecting" \
@@ -136,6 +154,9 @@ LABEL org.opencontainers.image.source="https://github.com/FigureCollecting/store
       com.figurecollecting.compress.fix-commit="${COMPRESS_FIX_COMMIT}" \
       com.figurecollecting.zlib.package="${ZLIB_APK}" \
       com.figurecollecting.libcrypto3.package="${LIBCRYPTO3_APK}" \
-      com.figurecollecting.libssl3.package="${LIBSSL3_APK}"
+      com.figurecollecting.libssl3.package="${LIBSSL3_APK}" \
+      com.figurecollecting.busybox.package="${BUSYBOX_APK}" \
+      com.figurecollecting.busybox-binsh.package="${BUSYBOX_BINSH_APK}" \
+      com.figurecollecting.ssl_client.package="${SSL_CLIENT_APK}"
 WORKDIR /
 CMD ["/usr/local/bin/containerboot"]
