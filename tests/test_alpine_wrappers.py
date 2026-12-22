@@ -1,5 +1,5 @@
-"""The three apk-upgrade wrappers: node-npm (node:24 alpine with a current npm and no corepack), psql (Alpine with the
-PostgreSQL 17 client) and valkey (valkey's alpine image). Each is an upstream image pinned by digest, `apk upgrade`d and
+"""The two apk-upgrade wrappers: node-npm (node:24 alpine with a current npm and no corepack) and psql (Alpine with the
+PostgreSQL 17 client); valkey's was deleted when upstream's image passed the scan gate. Each is an upstream image pinned by digest, `apk upgrade`d and
 flattened into one layer, with upstream's own command, entrypoint and settings. A recipe is deleted when upstream's own
 image passes the scan gate."""
 import os
@@ -16,7 +16,7 @@ from test_victoria_recipe import instructions, parsed_stage  # noqa: E402
 ROOT = os.path.join(os.path.dirname(__file__), "..")
 # FC_REVISIONs already published to ghcr.io/figurecollecting/<app>; a tag is never overwritten, so a change to what an
 # image holds needs a revision not in its list. Nothing is published yet.
-PUBLISHED_REVISIONS = {"node-npm": (), "psql": (), "valkey": ()}
+PUBLISHED_REVISIONS = {"node-npm": (), "psql": ()}
 # The lowest versions that clear the findings of the scan gate on 2026-11-25 (README: "Alpine wrappers").
 NPM_FLOOR = (11, 21, 3)
 BRACE_EXPANSION_FLOOR = (5, 0, 11)
@@ -24,13 +24,11 @@ PGCLIENT_FIXED = "17.12-r0"
 BASES = {
     "node-npm": r"docker\.io/library/node:24\.22\.3-alpine@sha256:[0-9a-f]{64}",
     "psql": r"docker\.io/library/alpine:3\.24\.4@sha256:[0-9a-f]{64}",
-    "valkey": r"docker\.io/valkey/valkey:9\.1\.4-alpine3\.24@sha256:[0-9a-f]{64}",
 }
 # What upstream's image runs, which the wrapper must repeat exactly (the smoke compares them with the registry's).
 FINAL_KEYS = {
     "node-npm": ["ARG", "COPY", "ENV", "LABEL", "WORKDIR", "ENTRYPOINT", "CMD"],
     "psql": ["ARG", "COPY", "ENV", "LABEL", "WORKDIR", "CMD"],
-    "valkey": ["ARG", "COPY", "ENV", "LABEL", "WORKDIR", "EXPOSE", "ENTRYPOINT", "CMD"],
 }
 
 
@@ -217,21 +215,16 @@ class PsqlTest(WrapperTest):
         self.assertIn("delete this recipe", self.env["WATCH_NOTE"])
 
 
-class ValkeyTest(WrapperTest):
-    app = "valkey"
-
-    def test_the_settings_are_valkeys(self):
-        self.assertIn(("ENTRYPOINT", '["tini", "--", "docker-entrypoint.sh"]'), self.final)
-        self.assertIn(("CMD", '["valkey-server"]'), self.final)
-        self.assertIn(("EXPOSE", "6379"), self.final)
-        self.assertIn(("WORKDIR", "/data"), self.final)
-
-    def test_the_smoke_pings_a_throwaway_container_it_removes_by_recorded_id(self):
-        smoke = read("scripts/smoke-valkey.sh")
-        for want in ("valkey-server --version", "ping", "PONG", "cid=$(docker run -d", 'docker rm -f "$cid"',
-                     "trap cleanup EXIT"):
-            with self.subTest(want=want):
-                self.assertIn(want, smoke)
+class ValkeyRetiredTest(unittest.TestCase):
+    def test_consumers_run_upstreams_image_which_is_watched_and_never_built(self):
+        for path in ("images/valkey.env", "Dockerfile.valkey", "scripts/smoke-valkey.sh"):
+            with self.subTest(path=path):
+                self.assertFalse(os.path.exists(os.path.join(ROOT, path)))
+        env = upstream_watch.read_env(os.path.join(ROOT, "watch", "valkey.env"))
+        self.assertGreaterEqual(version(env["UPSTREAM_TAG"]), (9, 1, 5))
+        self.assertEqual(env["UPSTREAM_TAG_PREFIX"], "9.1.")
+        self.assertRegex(env["UPSTREAM_IMAGE"], rf"^docker\.io/valkey/valkey:{re.escape(env['UPSTREAM_TAG'])}-alpine"
+                                                r"@sha256:[0-9a-f]{64}$")
 
 
 class RecipesInThisRepoTest(unittest.TestCase):
