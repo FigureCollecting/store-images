@@ -388,11 +388,11 @@ class WatchTest(unittest.TestCase):
 
     def test_the_wrapper_definitions_in_this_repository_are_watched_or_noted(self):
         here = os.path.join(os.path.dirname(__file__), "..", "images")
-        for name, repo in (("node-npm", "https://github.com/nodejs/node"),
-                           ("valkey", "https://github.com/valkey-io/valkey")):
-            with self.subTest(name=name):
-                env = upstream_watch.read_env(os.path.join(here, f"{name}.env"))
-                self.assertEqual(env["WATCH_ACTION"], "retire")
+        for path, repo, action in (("node-npm.env", "https://github.com/nodejs/node", "retire"),
+                                   ("../watch/valkey.env", "https://github.com/valkey-io/valkey", None)):
+            with self.subTest(path=path):
+                env = upstream_watch.read_env(os.path.join(here, path))
+                self.assertEqual(env.get("WATCH_ACTION"), action)
                 self.assertEqual(env["UPSTREAM_REPO"], repo)
                 self.assertTrue(env["UPSTREAM_TAG"].startswith(env["UPSTREAM_TAG_PREFIX"]))
                 self.assertIsNotNone(upstream_watch.version(env["UPSTREAM_TAG"], env["UPSTREAM_TAG_PREFIX"]))
