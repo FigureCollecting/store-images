@@ -1,8 +1,9 @@
 # Tailscale: upstream's image of the release tag, pinned by digest, with
 #   - its three binaries (tailscale, tailscaled, containerboot) rebuilt from the tag with two modules moved to
 #     fixed versions (patches/tailscale.patch: golang.org/x/net, with the other golang.org/x modules it brings
-#     along, and github.com/klauspost/compress; go.mod and go.sum only), using Tailscale's fork of Go at its
-#     Go 1.27.5 revision (the tag's go.toolchain.rev names the same branch's 1.27.4), upstream's build tags,
+#     along, and github.com/klauspost/compress, in go.mod and go.sum), using Tailscale's fork of Go at its
+#     Go 1.27.5 revision (the tag's go.toolchain.rev names the same branch's 1.27.4; the patch moves that line
+#     too, because the binaries refuse to start if another toolchain built them), upstream's build tags,
 #     CGO off, -trimpath and upstream's version stamps (the tools report upstream's version, and upstream's
 #     commit with -dirty appended);
 #   - Alpine's zlib, libcrypto3, libssl3, busybox, busybox-binsh and ssl_client moved to the fixed packages
@@ -12,7 +13,7 @@
 # old packages are in no layer (a second layer, from WORKDIR, is empty).
 # The build fails unless each binary is built by GO_VERSION, has the moved modules at the patch's versions and
 # otherwise has exactly the build settings, module versions and hashes, ELF section names and program-header
-# types and flags of upstream's own binary. Because go.mod and go.sum are changed, Go marks the build itself:
+# types and flags of upstream's own binary. Because the tree is changed, Go marks the build itself:
 # `go version -m` reports the module as <tag>+dirty and vcs.modified=true, and the build requires both.
 # Build arguments come from images/tailscale.env via scripts/build.sh; target = tailscale.
 # Every RUN has no network, except the two that fetch the pinned source tree and its go.sum-verified modules.
@@ -55,7 +56,8 @@ RUN git -c advice.detachedHead=false clone --quiet --depth 1 --branch "${UPSTREA
 COPY patches/tailscale.patch /tmp/deps.patch
 # /tmp/moved: the "module version" of every module the patch moves.
 RUN --network=none git apply --check /tmp/deps.patch && git apply /tmp/deps.patch \
- && test "$(git diff --numstat | tr '\t\n' '  ')" = "10 10 go.mod 20 20 go.sum " \
+ && test "$(git diff --numstat | tr '\t\n' '  ')" = "10 10 go.mod 20 20 go.sum 1 1 go.toolchain.rev " \
+ && test "$(cat go.toolchain.rev)" = "${TS_GO_REV}" \
  && grep -qxP "\tgolang.org/x/net ${XNET_VERSION}" go.mod \
  && grep -qxP "\tgithub.com/klauspost/compress ${COMPRESS_VERSION}" go.mod \
  && git diff -U0 go.mod | grep -oP '^\+\t\K\S+ v\S+' >/tmp/moved && test "$(wc -l </tmp/moved)" = 10
@@ -88,14 +90,15 @@ RUN --network=none GOPROXY=off go build -trimpath -tags ts_kube,ts_package_conta
       && diff <(segments "/tmp/upstream/$1") <(segments "/out/$1") \
       && sections "/out/$1" | grep -qx .symtab && segments "/out/$1" | grep -qx 'GNU_STACK RW'; } \
  && same tailscale && same tailscaled && same containerboot \
- && test "$(git status --porcelain --untracked-files=all --ignored | tr '\n' ' ')" = " M go.mod  M go.sum "
+ && test "$(git status --porcelain --untracked-files=all --ignored | tr '\n' ' ')" = " M go.mod  M go.sum  M go.toolchain.rev "
 
 # Upstream's file system with the three binaries replaced in place (same owner, mode and file time as upstream's)
 # and zlib, libcrypto3, libssl3, busybox, busybox-binsh and ssl_client upgraded from the pinned files. The rebuilt
 # tools must print exactly what upstream's print, but for two lines: tailscale appends -dirty to the commit when the
-# build's tree was modified, as go.mod and go.sum are, and the Go version and revision are ours. The busybox packages go in with --no-scripts: their
-# post-upgrade script would add a klogd user and group that upstream's image does not have (and write the build's
-# day into /etc/shadow), and their trigger would re-create applet links the same 1.37.0 applet set already has.
+# build's tree was modified, as this one is, and the Go version and revision are ours. The busybox packages go in
+# with --no-scripts: their post-upgrade script would add a klogd user and group that upstream's image does not have
+# (and write the build's day into /etc/shadow), and their trigger would re-create applet links the same 1.37.0
+# applet set already has.
 FROM upstream AS rootfs
 ARG UPSTREAM_COMMIT UPSTREAM_GO_VERSION UPSTREAM_TS_GO_REV GO_VERSION TS_GO_REV ZLIB_APK ZLIB_SHA256 LIBCRYPTO3_APK LIBCRYPTO3_SHA256 LIBSSL3_APK LIBSSL3_SHA256 \
     BUSYBOX_APK BUSYBOX_SHA256 BUSYBOX_BINSH_APK BUSYBOX_BINSH_SHA256 SSL_CLIENT_APK SSL_CLIENT_SHA256

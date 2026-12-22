@@ -197,15 +197,17 @@ Upstream's v1.104.7 image fails the scan gate on every row. Its newest image, v1
 and busybox, and v1.106.7 has no image yet (2026-12-22), so the recipe stays on v1.104.7.
 
 The three binaries are built from the clean tag plus `patches/tailscale.patch`, with the build tags, CGO setting,
-`-trimpath` and version stamps of upstream's container build. The patch changes `go.mod` and `go.sum` only: x/net
-and compress, and the nine other `golang.org/x` modules that x/net v0.65.0 raises (crypto, sys, term and text,
-which it requires, and mod, sync, telemetry and tools, which follow). The toolchain is Tailscale's fork of Go at its Go 1.27.5
-commit, a pinned, sha256-verified download; the tag's `go.toolchain.rev` names the 1.27.4 commit of the same
-branch, 29 commits earlier, and the build checks that too. Built with the tag's toolchain and without the patch,
+`-trimpath` and version stamps of upstream's container build. In `go.mod` and `go.sum` the patch moves x/net and
+compress, and the eight other `golang.org/x` modules that x/net v0.65.0 raises (crypto, sys, term and text,
+which it requires, and mod, sync, telemetry and tools, which follow). The toolchain is Tailscale's fork of Go at
+its Go 1.27.5 commit, a pinned, sha256-verified download; the tag's `go.toolchain.rev` names the 1.27.4 commit of
+the same branch, 29 commits earlier. The binaries embed that file and refuse to start if another toolchain built
+them, so the patch moves it too, to the revision upstream's main took for Go 1.27.5 (3f13cf79). No other file changes.
+Built with the tag's toolchain and without the patch,
 the three binaries are byte-identical to the ones in upstream's image (checked 2026-11-23). The
 build fails unless each patched binary differs from upstream's only in the Go version, the moved modules and the
 two marks Go puts on a build from a changed tree: `go version -m` reports the module as `v1.104.7+dirty`
-and `vcs.modified=true`, because `go.mod` and `go.sum` are changed.
+and `vcs.modified=true`.
 
 Everything else is upstream's: the Alpine base and its other packages, the iptables links, the command
 (`/usr/local/bin/containerboot`), no entrypoint and no user. Like upstream's image it runs as root

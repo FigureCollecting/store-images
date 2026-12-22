@@ -149,3 +149,10 @@ index 5702104..3233ec9 100644
  golang.org/x/tools/go/expect v0.1.1-deprecated h1:jpBZDwmgPhXsKZC6WhL20P4b/wmnpsEAGHaNy0n/rJM=
  golang.org/x/tools/go/expect v0.1.1-deprecated/go.mod h1:eihoPOH+FgIqa3FpoTwguz/bVUSGBlGQU67vpBeOrBY=
  golang.org/x/tools/go/packages/packagestest v0.1.1-deprecated h1:1h2MnaIAIXISqTFKdENegdpAgUXz6NrPEsbIeWaBRvM=
+diff --git a/go.toolchain.rev b/go.toolchain.rev
+index 36edd78..71cece5 100644
+--- a/go.toolchain.rev
++++ b/go.toolchain.rev
+@@ -1 +1 @@
+-1635316a95598e9fe1bff7267604daa94aa1c8ec
++b82362c376a92b06f470b87328cd7ba759e75604

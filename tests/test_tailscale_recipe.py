@@ -77,7 +77,8 @@ RUN git -c advice.detachedHead=false clone --quiet --depth 1 --branch "${UPSTREA
  && test "$(cat go.toolchain.rev)" = "${UPSTREAM_TS_GO_REV}"
 COPY patches/tailscale.patch /tmp/deps.patch
 RUN --network=none git apply --check /tmp/deps.patch && git apply /tmp/deps.patch \
- && test "$(git diff --numstat | tr '\t\n' '  ')" = "10 10 go.mod 20 20 go.sum " \
+ && test "$(git diff --numstat | tr '\t\n' '  ')" = "10 10 go.mod 20 20 go.sum 1 1 go.toolchain.rev " \
+ && test "$(cat go.toolchain.rev)" = "${TS_GO_REV}" \
  && grep -qxP "\tgolang.org/x/net ${XNET_VERSION}" go.mod \
  && grep -qxP "\tgithub.com/klauspost/compress ${COMPRESS_VERSION}" go.mod \
  && git diff -U0 go.mod | grep -oP '^\+\t\K\S+ v\S+' >/tmp/moved && test "$(wc -l </tmp/moved)" = 10
@@ -105,7 +106,7 @@ RUN --network=none GOPROXY=off go build -trimpath -tags ts_kube,ts_package_conta
       && diff <(segments "/tmp/upstream/$1") <(segments "/out/$1") \
       && sections "/out/$1" | grep -qx .symtab && segments "/out/$1" | grep -qx 'GNU_STACK RW'; } \
  && same tailscale && same tailscaled && same containerboot \
- && test "$(git status --porcelain --untracked-files=all --ignored | tr '\n' ' ')" = " M go.mod  M go.sum "
+ && test "$(git status --porcelain --untracked-files=all --ignored | tr '\n' ' ')" = " M go.mod  M go.sum  M go.toolchain.rev "
 """
 
 
@@ -166,7 +167,10 @@ class PatchTest(unittest.TestCase):
         patch = read("patches/tailscale.patch")
         added = [line[1:] for line in patch.splitlines() if line.startswith("+") and not line.startswith("+++")]
         removed = [line[1:] for line in patch.splitlines() if line.startswith("-") and not line.startswith("---")]
-        self.assertEqual(re.findall(r"(?m)^diff --git a/(\S+) ", patch), ["go.mod", "go.sum"])
+        self.assertEqual(re.findall(r"(?m)^diff --git a/(\S+) ", patch), ["go.mod", "go.sum", "go.toolchain.rev"])
+        # The binaries embed go.toolchain.rev and panic at start if another toolchain built them.
+        self.assertEqual((removed.pop(), added.pop()),
+                         ("1635316a95598e9fe1bff7267604daa94aa1c8ec", env["TS_GO_REV"]))
         # go.mod: one line per module, "module version" with at most an "// indirect" mark.
         want = dict(re.match(r"^\t(\S+) (v\S+)( // indirect)?$", line).group(1, 2) for line in added[:len(MOVED)])
         self.assertEqual(list(want), MOVED)
