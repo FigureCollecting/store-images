@@ -6,7 +6,7 @@
 # Every container gets --network none and no key, so nothing can reach a control server or join a tailnet.
 # Checks: the image config is upstream's (same command, no entrypoint, no user, same PATH); the labels name
 # the build; `tailscaled --version` and `tailscale version` print what upstream's image prints, with -dirty
-# appended to the commit (the tree the build came from has a changed go.mod and go.sum); the
+# appended to the commit (the tree the build came from has a changed go.mod and go.sum) and our Go; the
 # three binaries are built by the pinned Go from the tag's commit with upstream's settings and carry the two
 # moved modules at the pinned versions; zlib, libcrypto3, libssl3, busybox, busybox-binsh and ssl_client are the
 # fixed packages; against upstream's file system only the three binaries, those packages' files and apk's records
@@ -19,6 +19,7 @@
 set -uo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 GO_IMAGE=$(sed -n 's/^ARG GO_IMAGE=//p' "$ROOT/Dockerfile.tailscale")
+UPSTREAM_TS_GO_REV=$(sed -n 's/^ARG UPSTREAM_TS_GO_REV=//p' "$ROOT/Dockerfile.tailscale")
 ZLIB_APK=$(sed -n 's/^ARG ZLIB_APK=//p' "$ROOT/Dockerfile.tailscale")
 LIBCRYPTO3_APK=$(sed -n 's/^ARG LIBCRYPTO3_APK=//p' "$ROOT/Dockerfile.tailscale")
 LIBSSL3_APK=$(sed -n 's/^ARG LIBSSL3_APK=//p' "$ROOT/Dockerfile.tailscale")
@@ -81,14 +82,15 @@ com.figurecollecting.busybox-binsh.package $BUSYBOX_BINSH_APK
 com.figurecollecting.ssl_client.package $SSL_CLIENT_APK
 EOF
 
-# The version stamps are upstream's: both tools print what upstream's image prints, with one mark. tailscale
-# appends -dirty to the commit when the build's tree was modified, as go.mod and go.sum are.
+# The version stamps are upstream's: both tools print what upstream's image prints, but for two lines. tailscale
+# appends -dirty to the commit when the build's tree was modified, as go.mod and go.sum are, and the Go is ours.
 for tool in "tailscaled --version" "tailscale version"; do
   # shellcheck disable=SC2086  # the tool and its one argument
   said=$(docker run --rm --network none "$img" $tool 2>&1)
   # shellcheck disable=SC2086
   upstream_said=$(docker run --rm --network none "$UPSTREAM_IMAGE" $tool 2>&1)
   want_said=${upstream_said/"  tailscale commit: $UPSTREAM_COMMIT"$'\n'/"  tailscale commit: $UPSTREAM_COMMIT-dirty"$'\n'}
+  want_said=${want_said/"go version: go$UPSTREAM_GO_VERSION (tailscale/go ${UPSTREAM_TS_GO_REV:0:10})"/"go version: go$GO_VERSION (tailscale/go ${TS_GO_REV:0:10})"}
   check version "$tool -> '$(tr -s ' \n' ' ' <<<"$said")'" test -n "$said" -a "$said" = "$want_said" -a "$said" != "$upstream_said"
   check version "$tool names ${UPSTREAM_TAG#v}, commit $UPSTREAM_COMMIT-dirty and tailscale/go ${TS_GO_REV:0:10}" \
     grep -qzP "(?s)^\Q${UPSTREAM_TAG#v}\E\n.*tailscale commit: $UPSTREAM_COMMIT-dirty\n.*go version: go\Q$GO_VERSION\E \(tailscale/go ${TS_GO_REV:0:10}\)" <<<"$said"

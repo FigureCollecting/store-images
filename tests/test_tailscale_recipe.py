@@ -14,17 +14,22 @@ from test_victoria_recipe import instructions, parsed_stage  # noqa: E402
 ROOT = os.path.join(os.path.dirname(__file__), "..")
 XNET = "golang.org/x/net"
 COMPRESS = "github.com/klauspost/compress"
-# The lowest versions that clear the findings of the scan gate on 2026-11-23: CVE-2026-78661 (x/net, fixed in
-# v0.62.0, trivy), CVE-2026-116591 (compress, fixed in v1.20.2, grype) and CVE-2026-4738 (zlib, fixed in 1.4-r0, grype).
-XNET_FLOOR = (0, 62, 0)
+# The lowest versions that clear the scan gate: CVE-2026-97044 (Go's standard library, fixed in 1.27.5, and x/net
+# itself, fixed in v0.64.0), CVE-2026-116591 (compress, fixed in v1.20.2) and CVE-2026-4738 (zlib, fixed in 1.4-r0).
+GO_FLOOR = (1, 27, 5)
+XNET_FLOOR = (0, 64, 0)
 COMPRESS_FLOOR = (1, 20, 2)
+# x/net v0.65.0 requires newer crypto, sys, term and text; x/tools, x/mod, x/sync and x/telemetry follow in go.mod
+# (`go mod tidy`). The patch moves these modules and no other.
+MOVED = [COMPRESS, *(f"golang.org/x/{m}" for m in ("crypto", "mod", "net", "sync", "sys", "term", "text", "tools",
+                                                   "telemetry"))]
 ZLIB_FIXED = "1.4-r0"
 # OpenSSL: the scan gate on 2026-11-25 reports CVE-2026-124709 (trivy, fixed in 3.5.9-r2) and four CVEs fixed in
 # 3.5.9-r1 (grype) on upstream's 3.5.9-r0; on 2026-12-02 trivy reports CVE-2026-107494, fixed in 3.5.10-r0.
 OPENSSL_FIXED = "3.5.10-r0"
-# busybox: on 2026-12-02 trivy reports CVE-2026-140044 in busybox, busybox-binsh and ssl_client 1.37.0-r20 (one
-# source package), fixed in 1.37.0-r21 in Alpine 3.22.
-BUSYBOX_FIXED = "1.37.0-r21"
+# busybox, busybox-binsh and ssl_client (one source package): CVE-2026-140044, CVE-2026-38754, CVE-2026-38753,
+# CVE-2026-38755 and CVE-2026-124747 are fixed in 1.37.0-r21 to -r24 in Alpine 3.22 (the scan gate, 2026-12-22).
+BUSYBOX_FIXED = "1.37.0-r24"
 # The Alpine packages moved to pinned files, each with its fixed version.
 PACKAGES = {"zlib": ZLIB_FIXED, "libcrypto3": OPENSSL_FIXED, "libssl3": OPENSSL_FIXED,
             "busybox": BUSYBOX_FIXED, "busybox-binsh": BUSYBOX_FIXED, "ssl_client": BUSYBOX_FIXED}
@@ -58,8 +63,8 @@ def version(text):
 # (tests/test_victoria_recipe.py), so an extra ENV, ARG, SHELL or RUN in any spelling is an extra instruction.
 BUILD_STAGE = r"""
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
-ARG UPSTREAM_REPO UPSTREAM_TAG UPSTREAM_COMMIT UPSTREAM_GO_VERSION TS_GO_REV TS_GO_TARBALL TS_GO_SHA256 \
-    XNET_VERSION COMPRESS_VERSION GO_VERSION
+ARG UPSTREAM_REPO UPSTREAM_TAG UPSTREAM_COMMIT UPSTREAM_GO_VERSION UPSTREAM_TS_GO_REV TS_GO_REV TS_GO_TARBALL \
+    TS_GO_SHA256 XNET_VERSION COMPRESS_VERSION GO_VERSION
 ENV GOTOOLCHAIN=local GOFLAGS=-mod=readonly CGO_ENABLED=0 GOOS=linux GOARCH=amd64 GOAMD64=v1
 ADD --checksum=${TS_GO_SHA256} ${TS_GO_TARBALL} /tmp/tsgo.tar.gz
 RUN --network=none test "${TS_GO_TARBALL}" = "https://github.com/tailscale/go/releases/download/build-${TS_GO_REV}/linux-amd64.tar.gz" \
@@ -69,18 +74,19 @@ RUN --network=none test "${TS_GO_TARBALL}" = "https://github.com/tailscale/go/re
 WORKDIR /src
 RUN git -c advice.detachedHead=false clone --quiet --depth 1 --branch "${UPSTREAM_TAG}" "${UPSTREAM_REPO}" . \
  && test "$(git rev-parse HEAD)" = "${UPSTREAM_COMMIT}" \
- && test "$(cat go.toolchain.rev)" = "${TS_GO_REV}"
+ && test "$(cat go.toolchain.rev)" = "${UPSTREAM_TS_GO_REV}"
 COPY patches/tailscale.patch /tmp/deps.patch
 RUN --network=none git apply --check /tmp/deps.patch && git apply /tmp/deps.patch \
- && test "$(git diff --numstat | tr '\t\n' '  ')" = "2 2 go.mod 4 4 go.sum " \
+ && test "$(git diff --numstat | tr '\t\n' '  ')" = "10 10 go.mod 20 20 go.sum " \
  && grep -qxP "\tgolang.org/x/net ${XNET_VERSION}" go.mod \
- && grep -qxP "\tgithub.com/klauspost/compress ${COMPRESS_VERSION}" go.mod
+ && grep -qxP "\tgithub.com/klauspost/compress ${COMPRESS_VERSION}" go.mod \
+ && git diff -U0 go.mod | grep -oP '^\+\t\K\S+ v\S+' >/tmp/moved && test "$(wc -l </tmp/moved)" = 10
 RUN go list -tags ts_kube,ts_package_container -deps ./cmd/tailscale ./cmd/tailscaled ./cmd/containerboot >/dev/null
 COPY --from=upstream /usr/local/bin/ /tmp/upstream/
 RUN --network=none GOPROXY=off go build -trimpath -tags ts_kube,ts_package_container \
       -ldflags "-X tailscale.com/version.longStamp=${UPSTREAM_TAG#v}-t${UPSTREAM_COMMIT:0:9} -X tailscale.com/version.shortStamp=${UPSTREAM_TAG#v} -X tailscale.com/version.gitCommitStamp=${UPSTREAM_COMMIT}" \
       -o /out/ ./cmd/tailscale ./cmd/tailscaled ./cmd/containerboot \
- && moved='^\tdep\t(golang\.org/x/net|github\.com/klauspost/compress)\t' \
+ && moved='^\tdep\t(golang\.org/x/(crypto|mod|net|sync|sys|telemetry|term|text|tools)|github\.com/klauspost/compress)\t' \
  && norm() { tail -n +2 "$1" | grep -vP "${moved}" | grep -vP '^\t(mod\ttailscale\.com|build\tvcs\.modified=)'; } \
  && sections() { readelf -SW "$1" | grep -oP '^\s+\[\s*\d+\]\s\K\S+'; } \
  && segments() { readelf -lW "$1" | awk '/^ +[A-Z_]+ +0x/ { f = ""; for (i = 7; i < NF; i++) f = f $i; print $1, f }'; } \
@@ -89,7 +95,7 @@ RUN --network=none GOPROXY=off go build -trimpath -tags ts_kube,ts_package_conta
       && test "$(head -n 1 "/tmp/$1.upstream-buildinfo")" = "/tmp/upstream/$1: go${UPSTREAM_GO_VERSION}" \
       && grep -qP "^\tdep\tgolang\.org/x/net\t${XNET_VERSION}\t" "/tmp/$1.buildinfo" \
       && test "$(grep -P "${moved}" "/tmp/$1.buildinfo" | cut -f3 | tr '\n' ' ')" = "$(grep -P "${moved}" "/tmp/$1.upstream-buildinfo" | cut -f3 | tr '\n' ' ')" \
-      && ! grep -P "^\tdep\tgithub\.com/klauspost/compress\t" "/tmp/$1.buildinfo" | grep -vqP "\t${COMPRESS_VERSION}\t" \
+      && test "$(grep -P "${moved}" "/tmp/$1.buildinfo" | cut -f3,4 | tr '\t' ' ' | grep -cvxFf /tmp/moved)" = 0 \
       && grep -qxP "\tbuild\tvcs\.modified=true" "/tmp/$1.buildinfo" \
       && grep -qxP "\tbuild\tvcs\.modified=false" "/tmp/$1.upstream-buildinfo" \
       && grep -qxP "\tmod\ttailscale\.com\t${UPSTREAM_TAG}\+dirty\t" "/tmp/$1.buildinfo" \
@@ -129,14 +135,19 @@ class DefinitionTest(unittest.TestCase):
         for key in ("XNET_FIX_COMMIT", "COMPRESS_FIX_COMMIT"):
             self.assertRegex(self.env[key], r"^[0-9a-f]{40}$")
 
-    def test_the_toolchain_is_tailscales_own_go_at_the_revision_the_tag_names(self):
-        # Upstream builds with its fork of Go (go.toolchain.rev); `tailscaled --version` reports the revision.
+    def test_the_toolchain_is_tailscales_own_go_at_the_fixed_patch_release(self):
+        # Upstream builds with its fork of Go (go.toolchain.rev); `tailscaled --version` reports the revision. The
+        # tag names a Go 1.27.4 revision; ours is the same branch's Go 1.27.5, and the tag's is still checked.
         rev = self.env["TS_GO_REV"]
         self.assertRegex(rev, r"^[0-9a-f]{40}$")
+        self.assertRegex(self.text, r"(?m)^ARG UPSTREAM_TS_GO_REV=1635316a95598e9fe1bff7267604daa94aa1c8ec$")
+        self.assertNotIn(f"UPSTREAM_TS_GO_REV={rev}", self.text)
+        self.assertGreaterEqual(version(self.env["GO_VERSION"]), GO_FLOOR)
+        self.assertEqual(self.env["UPSTREAM_GO_VERSION"], "1.27.4")
+        self.assertRegex(self.text, rf"(?m)^ARG GO_IMAGE=docker\.io/library/golang:{re.escape(self.env['GO_VERSION'])}@")
         self.assertIn(f"\nARG TS_GO_TARBALL=https://github.com/tailscale/go/releases/download/build-{rev}/"
                       "linux-amd64.tar.gz\n", self.text)
         self.assertRegex(self.text, r"(?m)^ARG TS_GO_SHA256=sha256:[0-9a-f]{64}$")
-        self.assertEqual(self.env["GO_VERSION"], self.env["UPSTREAM_GO_VERSION"])
         self.assertRegex(self.text, r"(?m)^ARG GO_IMAGE=docker\.io/library/golang:[0-9.]+@sha256:[0-9a-f]{64}$")
 
     def test_the_build_is_told_every_key_of_the_definition_the_dockerfile_reads(self):
@@ -150,21 +161,24 @@ class DefinitionTest(unittest.TestCase):
 
 
 class PatchTest(unittest.TestCase):
-    def test_the_patch_moves_exactly_the_two_modules_in_go_mod_and_go_sum(self):
+    def test_the_patch_moves_exactly_the_named_modules_in_go_mod_and_go_sum(self):
         env = upstream_watch.read_env(os.path.join(ROOT, "images", "tailscale.env"))
         patch = read("patches/tailscale.patch")
         added = [line[1:] for line in patch.splitlines() if line.startswith("+") and not line.startswith("+++")]
         removed = [line[1:] for line in patch.splitlines() if line.startswith("-") and not line.startswith("---")]
         self.assertEqual(re.findall(r"(?m)^diff --git a/(\S+) ", patch), ["go.mod", "go.sum"])
-        want = {COMPRESS: env["COMPRESS_VERSION"], XNET: env["XNET_VERSION"]}
-        expected = [f"\t{module} {ver}" for module, ver in want.items()]
-        self.assertEqual(added[:2], expected)
-        hashes = added[2:]
-        self.assertEqual(len(hashes), 4, hashes)
-        for (module, ver), pair in zip(want.items(), (hashes[:2], hashes[2:])):
-            self.assertRegex(pair[0], rf"^{re.escape(module)} {re.escape(ver)} h1:[A-Za-z0-9+/]{{43}}=$")
-            self.assertRegex(pair[1], rf"^{re.escape(module)} {re.escape(ver)}/go\.mod h1:[A-Za-z0-9+/]{{43}}=$")
-        self.assertEqual(len(removed), 6, removed)
+        # go.mod: one line per module, "module version" with at most an "// indirect" mark.
+        want = dict(re.match(r"^\t(\S+) (v\S+)( // indirect)?$", line).group(1, 2) for line in added[:len(MOVED)])
+        self.assertEqual(list(want), MOVED)
+        self.assertEqual((want[COMPRESS], want[XNET]), (env["COMPRESS_VERSION"], env["XNET_VERSION"]))
+        # go.sum: the two hashes of each module at that version, and nothing else.
+        hashes = added[len(MOVED):]
+        self.assertEqual(len(hashes), 2 * len(MOVED), hashes)
+        for module, ver in want.items():
+            for suffix in ("", "/go.mod"):
+                pattern = rf"^{re.escape(module)} {re.escape(ver + suffix)} h1:[A-Za-z0-9+/]{{43}}=$"
+                self.assertEqual(sum(1 for line in hashes if re.match(pattern, line)), 1, pattern)
+        self.assertEqual(len(removed), 3 * len(MOVED), removed)
         for line in removed:
             module = line.split()[0]
             self.assertIn(module, want, line)
@@ -234,10 +248,13 @@ class RuntimeStageTest(unittest.TestCase):
         self.assertIn('cat "/tmp/out/$b" >"/usr/local/bin/$b"', run[0])
         self.assertEqual(run[0].count('test "$(stat -c \'%a %u %g\' "/usr/local/bin/$b")" = "555 0 0"'), 2)
         # tailscale appends -dirty to the commit it prints when the build's tree was modified (go.mod, go.sum).
-        # The rebuilt tools must print upstream's text with that one mark and nothing else changed.
-        self.assertIn('want="$(printf \'%s\\n\' "${upstream_version}" | sed "s/^  tailscale commit: '
-                      '${UPSTREAM_COMMIT}\\$/&-dirty/")"', run[0])
-        self.assertIn('test "${want}" != "${upstream_version}"', run[0])
+        # The rebuilt tools must print upstream's text with that mark and the newer Go, and nothing else changed.
+        self.assertIn('want="$(printf \'%s\\n\' "${upstream_version}" | sed -e "s/^  tailscale commit: '
+                      '${UPSTREAM_COMMIT}\\$/&-dirty/" -e "s|^  go version: go${UPSTREAM_GO_VERSION} (tailscale/go '
+                      '$(printf %.10s "${UPSTREAM_TS_GO_REV}"))\\$|  go version: go${GO_VERSION} (tailscale/go '
+                      '$(printf %.10s "${TS_GO_REV}"))|")"', run[0])
+        # Both lines must have been there to change: 2 lines of ours are not in upstream's output.
+        self.assertIn('test "$(printf \'%s\\n\' "${want}" | grep -cvxF "${upstream_version}")" = 2', run[0])
         self.assertIn('test "$(tailscaled --version)" = "${want}"', run[0])
         self.assertIn('test "$(tailscale version)" = "${want}"', run[0])
         self.assertIn("-dirty", read("scripts/smoke-tailscale.sh"))

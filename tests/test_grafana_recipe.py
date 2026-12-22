@@ -1,5 +1,5 @@
-"""The Grafana recipe is at or above the release the cluster requires, and rebuilds Grafana's server from the
-public release tag only to move github.com/openfga/openfga to the version that clears the scan gate."""
+"""The Grafana recipe is at or above the release the cluster requires, and uses upstream's server unchanged
+only while that server carries the module fix the earlier builds had to patch in."""
 import os
 import re
 import sys
@@ -9,36 +9,21 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "scripts"))
 import upstream_watch  # noqa: E402
 
 ROOT = os.path.join(os.path.dirname(__file__), "..")
-# fc-infra refuses to apply a Grafana image below this release (viewer APPLY.md, GRAFANA_FLOOR): 13.3.2 fixes
-# CVE-2026-107561 and CVE-2026-88960 in the server's own code.
-GRAFANA_FLOOR = (13, 3, 2, 0)
-# On 2026-12-02 trivy reports CVE-2026-137181 in github.com/openfga/openfga v1.18.3 in upstream's 13.3.2 server,
-# fixed in v1.23.0. Grafana's main moved to it in 856bcd8b (#139301); no 13.3 release ships it yet.
-PATCH_MODULE, PATCH_FLOOR = "github.com/openfga/openfga", (1, 23, 0, 0)
-FIX_COMMIT = "856bcd8b1120ba2044ca9365eda0aad6e30441fc"
-# openfga v1.19.0 added Level() to its logger interface; Grafana's main added it to the Zanzana logger in
-# a3111f0d (#138663). The patch carries exactly those lines and no other source change.
-LOGGER = "pkg/services/authz/zanzana/logger/logger.go"
-LEVEL_METHOD = [
-    "// Level implements logger.Logger. OpenFGA uses it to skip work that only feeds",
-    "// Info or Debug logs; level filtering happens in the wrapped Grafana logger.",
-    "func (l *ZanzanaLogger) Level() zapcore.Level {",
-    "\treturn zapcore.InfoLevel",
-    "}",
-    "",
-]
-PATCHED_FILES = ["go.mod", "go.sum", "go.work.sum", LOGGER]
-# Alpine 3.24 packages moved to pinned files. OpenSSL 3.5.10-r0 fixes CVE-2026-107494 and CVE-2026-124709;
-# busybox, busybox-binsh and ssl_client (one source package) 1.37.0-r32 fix CVE-2026-140044 (trivy, 2026-12-02).
+# 13.3.4 fixes seven CVEs in the server's own code and 13.3.3 two more (upstream's changelog), and is the first 13.3
+# release whose server passes the scan gate.
+GRAFANA_FLOOR = (13, 3, 4, 0)
+# github.com/openfga/openfga v1.18.3 is what the scan gate reported in upstream's 13.3.2 server (CVE-2026-137181).
+FIXED_MODULE, FIXED_FLOOR = "github.com/openfga/openfga", (1, 23, 0, 0)
+# CVE-2026-97044 is in the Go standard library (fixed in 1.27.5) and in golang.org/x/net itself (fixed in v0.64.0).
+GO_FLOOR, XNET_FLOOR = (1, 27, 5), (0, 64, 0, 0)
+# Alpine 3.24 packages moved to pinned files at the versions that clear the scan gate on 2026-12-22.
 PACKAGES = {"zlib": "1.4-r0", "libcrypto3": "3.5.10-r0", "libssl3": "3.5.10-r0",
-            "busybox": "1.37.0-r32", "busybox-binsh": "1.37.0-r32", "ssl_client": "1.37.0-r32"}
+            "busybox": "1.37.0-r35", "busybox-binsh": "1.37.0-r35", "ssl_client": "1.37.0-r35"}
 # busybox's post-upgrade script adds a klogd user and group, which upstream's image does not have, and writes the
 # day of the build into /etc/shadow (the image would no longer be reproducible); its trigger re-creates the applet
 # links, which the same 1.37.0 applet set already has. So the three busybox packages go in with --no-scripts.
 LIBS = "/tmp/zlib.apk /tmp/libcrypto3.apk /tmp/libssl3.apk"
 BUSYBOX = "/tmp/busybox.apk /tmp/busybox-binsh.apk /tmp/ssl_client.apk"
-# FC_REVISIONs already published for v13.3.2; a tag is never overwritten.
-PUBLISHED_REVISIONS = ("fc1",)
 
 
 def read(name):
@@ -51,21 +36,6 @@ def var(name):
     return name.upper().replace("-", "_")
 
 
-def patch_files(text):
-    """{path: (added lines, removed lines)} of a git diff."""
-    files, current = {}, None
-    for line in text.splitlines():
-        m = re.match(r"^diff --git a/(\S+) b/(\S+)$", line)
-        if m:
-            current = m.group(2)
-            files[current] = ([], [])
-        elif current and line.startswith("+") and not line.startswith("+++ "):
-            files[current][0].append(line[1:])
-        elif current and line.startswith("-") and not line.startswith("--- "):
-            files[current][1].append(line[1:])
-    return files
-
-
 class ReleaseTest(unittest.TestCase):
     def setUp(self):
         self.env = upstream_watch.read_env(os.path.join(ROOT, "images", "grafana.env"))
@@ -73,13 +43,12 @@ class ReleaseTest(unittest.TestCase):
     def test_the_recipe_is_at_or_above_the_release_the_cluster_requires(self):
         self.assertGreaterEqual(upstream_watch.version(self.env["UPSTREAM_TAG"]), GRAFANA_FLOOR)
 
-    def test_the_pins_name_the_13_3_2_release(self):
-        self.assertEqual(self.env["UPSTREAM_TAG"], "v13.3.2")
-        self.assertEqual(self.env["UPSTREAM_COMMIT"], "b8e90ef2a99c8629339e7233a7a813456d87c075")
-        # The build stamp upstream's 13.3.2 release binary carries (2026-11-19 15:31:59 UTC).
-        self.assertEqual(self.env["UPSTREAM_BUILD_STAMP"], "1795102319")
-        self.assertRegex(self.env["FC_REVISION"], r"^fc[1-9][0-9]*$")
-        self.assertNotIn(self.env["FC_REVISION"], PUBLISHED_REVISIONS)
+    def test_the_pins_name_the_13_3_4_release(self):
+        self.assertEqual(self.env["UPSTREAM_TAG"], "v13.3.4")
+        self.assertEqual(self.env["UPSTREAM_COMMIT"], "e0196caa3523763c2951049ad9ee5fe74c2bae7e")
+        self.assertEqual(self.env["UPSTREAM_BUILD_COMMIT"], "faf95479d8779f7196768d21511b7a39990f5d83")
+        self.assertEqual(self.env["UPSTREAM_BUILD_BRANCH"], "release-13.3.4#patched")
+        self.assertEqual(self.env["FC_REVISION"], "fc1")
 
     def test_the_base_image_is_upstreams_image_of_that_tag_pinned_by_digest(self):
         tag = self.env["UPSTREAM_TAG"][1:]
@@ -90,132 +59,96 @@ class ReleaseTest(unittest.TestCase):
         for name in ("Dockerfile.grafana", "images/grafana.env", "README.md", "scripts/smoke-grafana.sh"):
             with self.subTest(name=name):
                 self.assertNotIn("13.3.1", read(name))
+        for name in ("Dockerfile.grafana", "images/grafana.env", "scripts/smoke-grafana.sh"):
+            with self.subTest(name=name):
+                self.assertNotIn("13.3.2", read(name))
 
 
-class ServerPatchTest(unittest.TestCase):
+class UpstreamServerTest(unittest.TestCase):
     def setUp(self):
         self.env = upstream_watch.read_env(os.path.join(ROOT, "images", "grafana.env"))
-        self.files = patch_files(read("patches/grafana-server.patch"))
+        self.module = self.env.get("UPSTREAM_FIXED_MODULE", "")
+        self.version = self.env.get("UPSTREAM_FIXED_VERSION", "")
 
-    def test_the_definition_names_the_patched_module_for_the_watch(self):
-        self.assertEqual(self.env["UPSTREAM_PATCH_MODULE"], PATCH_MODULE)
-        self.assertGreaterEqual(upstream_watch.version(self.env["UPSTREAM_PATCH_VERSION"]), PATCH_FLOOR)
-        self.assertEqual(self.env["UPSTREAM_FIX_COMMIT"], FIX_COMMIT)
-        for key in ("UPSTREAM_BUILD_COMMIT", "UPSTREAM_BUILD_BRANCH", "UPSTREAM_FIXED_MODULE", "UPSTREAM_FIXED_VERSION"):
+    def test_the_server_rebuild_and_its_patch_are_gone(self):
+        self.assertFalse(os.path.exists(os.path.join(ROOT, "patches", "grafana-server.patch")))
+        text = read("Dockerfile.grafana")
+        self.assertNotIn("grafana-server.patch", text)
+        self.assertNotIn("/tmp/grafana-server", text)
+        self.assertNotIn("/usr/share/grafana/bin/grafana;", text)
+        for key in ("UPSTREAM_PATCH_MODULE", "UPSTREAM_PATCH_VERSION", "UPSTREAM_FIX_COMMIT", "UPSTREAM_BUILD_STAMP"):
             with self.subTest(key=key):
                 self.assertNotIn(key, self.env)
-                self.assertNotIn(key, read("Dockerfile.grafana"))
-                self.assertNotIn(key, read("scripts/smoke-grafana.sh"))
+                self.assertNotIn(key, text)
 
-    def test_the_patch_changes_only_the_module_files_and_the_zanzana_logger(self):
-        self.assertEqual(list(self.files), PATCHED_FILES)
+    def test_the_fixed_module_is_at_or_above_the_version_that_cleared_the_scan(self):
+        self.assertEqual(self.module, FIXED_MODULE)
+        self.assertGreaterEqual(upstream_watch.version(self.version), FIXED_FLOOR)
 
-    def test_the_patch_moves_the_module_to_the_definitions_version(self):
-        added, removed = self.files["go.mod"]
-        version = self.env["UPSTREAM_PATCH_VERSION"]
-        self.assertEqual([line for line in added if line.startswith(f"\t{PATCH_MODULE} ")],
-                         [f"\t{PATCH_MODULE} {version} // @grafana/identity-access-team"])
-        self.assertEqual(len([line for line in removed if line.startswith(f"\t{PATCH_MODULE} ")]), 1)
-        # Every go.mod change is a require line: a module and its version, nothing else (no replace, no go line).
-        for line in added + removed:
-            with self.subTest(line=line):
-                self.assertRegex(line, r"^\t[\w./~-]+ v\S+( // .*)?$")
-        # go.sum only gains lines; nothing upstream verified is dropped.
-        self.assertEqual(self.files["go.sum"][1], [])
-
-    def test_the_only_source_change_is_upstreams_level_method(self):
-        added, removed = self.files[LOGGER]
-        self.assertEqual(added, LEVEL_METHOD)
-        self.assertEqual(removed, [])
-
-
-class ServerBuildTest(unittest.TestCase):
-    def setUp(self):
-        self.env = upstream_watch.read_env(os.path.join(ROOT, "images", "grafana.env"))
-        self.text = read("Dockerfile.grafana")
-        self.server = self.text.split("FROM go AS server\n", 1)[1].split("\nFROM ", 1)[0]
-        self.rootfs = self.text.split("FROM upstream AS rootfs", 1)[1].split("\nFROM ", 1)[0]
-
-    def test_the_server_is_built_from_the_public_tag_with_the_patch(self):
-        for want in ('git -c advice.detachedHead=false clone --quiet --depth 1 --branch "${UPSTREAM_TAG}" '
-                     '"${UPSTREAM_REPO}" .',
-                     'test "$(git rev-parse HEAD)" = "${UPSTREAM_COMMIT}"',
-                     "COPY patches/grafana-server.patch /tmp/deps.patch",
-                     "RUN --network=none git apply --check /tmp/deps.patch && git apply /tmp/deps.patch",
-                     'test "$(git diff --numstat | tr \'\\t\\n\' \'  \')" = "21 21 go.mod 47 0 go.sum 9 3 go.work.sum '
-                     f'6 0 {LOGGER} "',
-                     'grep -qxP "\\t${UPSTREAM_PATCH_MODULE} ${UPSTREAM_PATCH_VERSION} // @grafana/identity-access-team" '
-                     "go.mod",
-                     "RUN go list -deps ./pkg/cmd/grafana >/dev/null",
-                     "RUN --network=none GOPROXY=off go build -buildvcs=false -trimpath",
-                     "-X main.buildBranch=${UPSTREAM_TAG}-fc-${UPSTREAM_PATCH_MODULE##*/}-${UPSTREAM_PATCH_VERSION}",
-                     "-X main.buildstamp=${UPSTREAM_BUILD_STAMP}",
-                     "-o /out/grafana ./pkg/cmd/grafana"):
-            with self.subTest(want=want):
-                self.assertIn(want, self.server)
-
-    def test_the_build_fails_unless_the_server_matches_upstreams_but_for_the_moved_modules(self):
-        for want in ("COPY --from=upstream /usr/share/grafana/bin/grafana /tmp/upstream",
-                     'test "$(head -n 1 /tmp/buildinfo)" = "/out/grafana: go${GO_VERSION}"',
-                     'test "$(head -n 1 /tmp/upstream-buildinfo)" = "/tmp/upstream: go${UPSTREAM_GO_VERSION}"',
-                     'grep -qP "^\\tdep\\t${UPSTREAM_PATCH_MODULE}\\t${UPSTREAM_PATCH_VERSION}\\t" /tmp/buildinfo',
-                     # the moved modules: go.mod's new requirements and every module version go.sum gains (a
-                     # module the server did not link before, such as cel.dev/cel-go, is in go.sum only)
-                     "{ git diff -U0 go.mod | grep -oP '^\\+\\t\\K\\S+ \\S+'; "
-                     "git diff -U0 go.sum | grep -oP '^\\+\\K\\S+ [^ /]+(?= h1:)'; } | sort -u >/tmp/moved",
-                     'test "$(git diff -U0 go.mod | grep -cP \'^\\+\\t\')" = 21',
-                     "!(($3 \" \" $4) in ok) { bad = 1 }",
-                     'diff <(norm /tmp/upstream-buildinfo) <(norm /tmp/buildinfo)',
-                     "test \"$(git status --porcelain --untracked-files=all | tr '\\n' ' ')\" = "
-                     f'" M go.mod  M go.sum  M go.work.sum  M {LOGGER} "'):
-            with self.subTest(want=want):
-                self.assertIn(want, self.server)
-
-    def test_the_rebuilt_server_replaces_upstreams_and_says_so(self):
-        self.assertIn("COPY --from=server /out/grafana /tmp/grafana-server", self.rootfs)
-        self.assertIn("cat /tmp/grafana-server >/usr/share/grafana/bin/grafana;", self.rootfs)
-        self.assertIn('test "$(grafana server -v)" = "Version ${UPSTREAM_TAG#v} (commit: ${UPSTREAM_COMMIT}, '
-                      'branch: ${UPSTREAM_TAG}-fc-${UPSTREAM_PATCH_MODULE##*/}-${UPSTREAM_PATCH_VERSION})"', self.rootfs)
-        self.assertLess(self.rootfs.index('test "$(grafana --version)"'),
-                        self.rootfs.index("cat /tmp/grafana-server"))
-        self.assertIn("/tmp/grafana-server", self.rootfs.split("    rm /tmp/vlogs.zip", 1)[1].split("\n", 1)[0])
+    def test_the_build_refuses_an_upstream_server_without_the_fix_or_of_another_build(self):
+        text = read("Dockerfile.grafana")
+        stage = text.split("FROM go AS server\n", 1)[1].split("\nFROM ", 1)[0]
+        self.assertIn("COPY --from=upstream /usr/share/grafana/bin/grafana /tmp/upstream", stage)
+        self.assertIn('test "$(head -n 1 /tmp/buildinfo)" = "/tmp/upstream: go${UPSTREAM_GO_VERSION}"', stage)
+        self.assertIn('grep -cP "^\\tdep\\t${UPSTREAM_FIXED_MODULE}\\t${UPSTREAM_FIXED_VERSION}\\t" /tmp/buildinfo '
+                      '| grep -qx 1', stage)
+        self.assertIn('grep -qxP "\\tpath\\tgithub.com/grafana/grafana/pkg/cmd/grafana" /tmp/buildinfo', stage)
+        self.assertIn("COPY --from=server /tmp/buildinfo /tmp/server-buildinfo", text)
+        rootfs = text.split("FROM upstream AS rootfs", 1)[1].split("\nFROM ", 1)[0]
+        self.assertIn('test "$(grafana server -v)" = "Version ${UPSTREAM_TAG#v} (commit: ${UPSTREAM_BUILD_COMMIT}, '
+                      'branch: ${UPSTREAM_BUILD_BRANCH})"', rootfs)
+        self.assertIn("/tmp/server-buildinfo", rootfs.split("    rm /tmp/vlogs.zip", 1)[1].split("\n", 1)[0])
 
     def test_the_build_is_told_the_server_pins(self):
         build = read("scripts/build.sh")
-        for key in ("UPSTREAM_REPO", "UPSTREAM_COMMIT", "UPSTREAM_BUILD_STAMP", "UPSTREAM_GO_VERSION",
-                    "UPSTREAM_PATCH_MODULE", "UPSTREAM_PATCH_VERSION", "UPSTREAM_FIX_COMMIT"):
+        for key in ("UPSTREAM_COMMIT", "UPSTREAM_BUILD_COMMIT", "UPSTREAM_BUILD_BRANCH", "UPSTREAM_GO_VERSION",
+                    "UPSTREAM_FIXED_MODULE", "UPSTREAM_FIXED_VERSION"):
             with self.subTest(key=key):
                 self.assertIn(key, self.env)
                 self.assertRegex(build, rf"\b{key}\b")
-                self.assertRegex(self.text, rf"\b{key}\b")
-
-    def test_the_labels_name_the_patch_and_the_fix_commit(self):
-        for want in ('com.figurecollecting.upstream.patch="${UPSTREAM_PATCH_MODULE} ${UPSTREAM_PATCH_VERSION}"',
-                     'com.figurecollecting.upstream.fix-commit="${UPSTREAM_FIX_COMMIT}"'):
-            with self.subTest(want=want):
-                self.assertIn(want, self.text)
 
     def test_the_smoke_test_checks_the_running_server(self):
         smoke = read("scripts/smoke-grafana.sh")
-        self.assertIn("server ^/b/server: go$GO_VERSION\\$", smoke)
-        self.assertIn("server dep[[:space:]]+${UPSTREAM_PATCH_MODULE}[[:space:]]+${UPSTREAM_PATCH_VERSION}[[:space:]]",
+        self.assertIn("server ^/b/server: go$UPSTREAM_GO_VERSION\\$", smoke)
+        self.assertIn("server dep[[:space:]]+${UPSTREAM_FIXED_MODULE}[[:space:]]+${UPSTREAM_FIXED_VERSION}[[:space:]]",
                       smoke)
-        self.assertIn('branch="${UPSTREAM_TAG}-fc-${UPSTREAM_PATCH_MODULE##*/}-${UPSTREAM_PATCH_VERSION}"', smoke)
-        self.assertIn('"Version ${UPSTREAM_TAG#v} (commit: ${UPSTREAM_COMMIT}, branch: ${branch})"', smoke)
-        self.assertIn('is "$health" .commit "$UPSTREAM_COMMIT"', smoke)
+        self.assertIn('"Version ${UPSTREAM_TAG#v} (commit: ${UPSTREAM_BUILD_COMMIT}, branch: ${UPSTREAM_BUILD_BRANCH})"',
+                      smoke)
+        self.assertIn('is "$health" .commit "$UPSTREAM_BUILD_COMMIT"', smoke)
+        self.assertNotIn("UPSTREAM_PATCH", smoke)
 
     def test_every_rebuilt_binary_is_checked_against_the_pinned_go(self):
+        text = read("Dockerfile.grafana")
         go = self.env["GO_VERSION"]
-        self.assertRegex(self.text, rf"(?m)^ARG GO_IMAGE=docker\.io/library/golang:{re.escape(go)}@sha256:[0-9a-f]{{64}}$")
-        self.assertIn('RUN --network=none test "$(go env GOVERSION)" = "go${GO_VERSION}"', self.text)
+        self.assertRegex(text, rf"(?m)^ARG GO_IMAGE=docker\.io/library/golang:{re.escape(go)}@sha256:[0-9a-f]{{64}}$")
+        self.assertIn('RUN --network=none test "$(go env GOVERSION)" = "go${GO_VERSION}"', text)
         for stage in ("jaeger", "vlogs"):
             with self.subTest(stage=stage):
-                body = self.text.split(f"FROM go AS {stage}\n", 1)[1].split("\nFROM ", 1)[0]
+                body = text.split(f"FROM go AS {stage}\n", 1)[1].split("\nFROM ", 1)[0]
                 self.assertRegex(body, r"(?m)^ARG .*\bGO_VERSION\b|^    .*\bGO_VERSION\b")
                 self.assertIn('test "$(head -n 1 /tmp/buildinfo)" = "/out/backend: go${GO_VERSION}"', body)
-        # the rebuilt server's Go is no older than upstream's.
-        self.assertGreaterEqual(tuple(int(x) for x in go.split(".")),
-                                tuple(int(x) for x in self.env["UPSTREAM_GO_VERSION"].split(".")))
+        # upstream's server is not rebuilt, so its Go must be no older than the one the backends get.
+        self.assertGreaterEqual(tuple(int(x) for x in self.env["UPSTREAM_GO_VERSION"].split(".")),
+                                tuple(int(x) for x in go.split(".")))
+        self.assertGreaterEqual(tuple(int(x) for x in go.split(".")), GO_FLOOR)
+
+    def test_both_backends_move_x_net_and_what_it_requires_and_nothing_else(self):
+        version = self.env["XNET_VERSION"]
+        self.assertGreaterEqual(upstream_watch.version(version), XNET_FLOOR)
+        text = read("Dockerfile.grafana")
+        required = ["golang.org/x/net", "golang.org/x/sys", "golang.org/x/text"]
+        for stage, want, counts in (("jaeger", required, "3 3 go.mod 6 6 go.sum "),
+                                    ("vlogs", ["github.com/klauspost/compress", *required], "4 4 go.mod 8 8 go.sum ")):
+            with self.subTest(stage=stage):
+                patch = read(f"patches/grafana-{stage}.patch")
+                self.assertEqual(re.findall(r"(?m)^\+\+\+ b/(\S+)$", patch), ["go.mod", "go.sum"])
+                gomod = patch.split("diff --git a/go.sum", 1)[0]
+                moved = re.findall(r"(?m)^\+\t(\S+) (v\S+)", gomod)
+                self.assertEqual([m for m, _ in moved], want)
+                self.assertEqual([m for m, _ in re.findall(r"(?m)^-\t(\S+) (v\S+)", gomod)], want)
+                self.assertEqual(dict(moved)["golang.org/x/net"], version)
+                body = text.split(f"FROM go AS {stage}\n", 1)[1].split("\nFROM ", 1)[0]
+                self.assertIn(f'test "$(git diff --numstat | tr \'\\t\\n\' \'  \')" = "{counts}"', body)
 
 
 class HardeningTest(unittest.TestCase):
@@ -254,14 +187,6 @@ class HardeningTest(unittest.TestCase):
                 self.assertIn(f'apk info -v | grep -qx "$(basename "${{{v}_APK}}" .apk)"', text)
                 self.assertIn(f"/tmp/{name}.apk", text.split("    rm /tmp/vlogs.zip", 1)[1].split("\n", 1)[0])
                 self.assertRegex(readme, rf"(?m)^\| {re.escape(name)}[^|]*\| [^|]+ \| {re.escape(version)} \|$")
-
-    def test_the_three_busybox_packages_come_from_one_build(self):
-        text = read("Dockerfile.grafana")
-        apk = {name: re.search(rf"(?m)^ARG {var(name)}_APK=\S+/{name}-(\S+)\.apk$", text)
-               for name in ("busybox", "busybox-binsh", "ssl_client", "libcrypto3", "libssl3")}
-        self.assertTrue(all(apk.values()), apk)
-        self.assertEqual(len({apk[n].group(1) for n in ("busybox", "busybox-binsh", "ssl_client")}), 1)
-        self.assertEqual(apk["libcrypto3"].group(1), apk["libssl3"].group(1))
 
     def test_the_grafana_smoke_is_handed_off_and_keeps_the_smoke_prefix(self):
         # scripts/smoke.sh execs smoke-grafana.sh before it names anything, so smoke-grafana.sh must honour
@@ -316,22 +241,22 @@ class HardeningTest(unittest.TestCase):
         self.assertIn("check entrypoint ", smoke)
         self.assertIn("readOnlyRootFilesystem", read("README.md"))
 
-    def test_the_readme_says_the_server_is_rebuilt_and_when_to_drop_the_rebuild(self):
+    def test_the_readme_says_the_server_is_upstreams_and_what_the_build_checks(self):
         readme = " ".join(read("README.md").split())
-        section = readme.split("## Grafana", 1)[1].split("## Tailscale", 1)[0]
-        for needle in (f"`{PATCH_MODULE}`", "v1.23.0", "CVE-2026-137181", "patches/grafana-server.patch",
-                       "a3111f0d", "856bcd8b", "| Grafana server | release build bd75498687 (tag v13.3.2, b8e90ef2a9):"):
-            with self.subTest(needle=needle):
-                self.assertIn(needle, section)
-        self.assertNotIn("upstream's binary, unchanged", section)
+        env = upstream_watch.read_env(os.path.join(ROOT, "images", "grafana.env"))
+        self.assertIn("UPSTREAM_FIXED_MODULE", env)
+        self.assertIn(f"`{env['UPSTREAM_FIXED_MODULE']}` {env['UPSTREAM_FIXED_VERSION']}", readme)
+        self.assertIn("upstream's binary, unchanged", readme)
+        self.assertNotIn("Drop the server rebuild", readme)
 
-    def test_the_readme_says_the_rebuilt_server_is_the_public_tag_with_both_security_patches(self):
+    def test_the_readme_says_upstreams_server_is_a_private_build(self):
         readme = " ".join(read("README.md").split())
+        self.assertIn("| Grafana server | release build faf95479d8 (tag v13.3.4, e0196caa35):", readme)
         limits = readme.split("## Grafana", 1)[1].split("## Tailscale", 1)[0].split("Known limits:", 1)[1]
-        for needle in ("both security patches", "#138361", "#138800", "`com.figurecollecting.upstream.commit`"):
+        for needle in ("a private branch", "`com.figurecollecting.upstream.commit`", "#138361", "#138800"):
             with self.subTest(needle=needle):
                 self.assertIn(needle, limits)
-        # The tag's build waits for the seeder lock; the start failure of upstream's private build is gone.
+        # 13.3.4 waits for the seeder lock of a killed start; the start failure of 13.3.2 is gone.
         self.assertNotIn("each start in the next 2 minutes exits", limits)
 
     def test_the_header_does_not_call_upstreams_grafana_files_root_owned(self):
