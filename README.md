@@ -264,7 +264,7 @@ bundled in npm is at least 5.0.11. Retire when a `node:24` alpine image ships an
 
 ### psql
 
-`ghcr.io/figurecollecting/psql:17.12-fc1`, for the Jobs that use only `psql` and `pg_isready` (migrations, the
+`ghcr.io/figurecollecting/psql:17.12-fc2` (fc1 with Alpine's OpenSSL and busybox fixes of December 2026), for the Jobs that use only `psql` and `pg_isready` (migrations, the
 partition-runway CronJob, the coordinator's migrate and mask-store). Base `alpine:3.24.4`, `apk upgrade`, and
 postgresql17-client 17.12-r0 (Alpine 3.24 main). `postgres:17-alpine` (17.12-alpine3.24) still fails on gosu,
 built with Go 1.24.6; this image has no server and no gosu. The Jobs run their scripts with `sh`, which here is
