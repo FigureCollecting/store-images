@@ -212,8 +212,13 @@ class GitTest(unittest.TestCase):
 
     def test_a_renamed_file_counts_as_both_names(self):
         self.git("mv", "Dockerfile.psql", "Dockerfile.stray")
-        self.commit()
+        second = self.commit()
         self.assertEqual(self.run_plan("--base", self.first)[1], ALL)
+        # Moved to a place that judges nothing: the old name must still judge its image.
+        os.mkdir(os.path.join(self.dir, "tests"))
+        self.git("mv", "Dockerfile.valkey", "tests/Dockerfile.valkey")
+        self.commit()
+        self.assertEqual(self.run_plan("--base", second)[1], ["valkey"])
 
     def test_a_path_with_a_newline_or_non_ascii_name_is_not_lost(self):
         self.write("patches/caf\u00e9\nREADME.md", "x")
@@ -285,6 +290,7 @@ class JudgeTest(unittest.TestCase):
                      {"images": '["psql"]', "work": "cancelled"}, {"images": "[]", "work": "failure"},
                      {"images": "[]", "unit": "failure", "work": "skipped"},
                      {"images": "", "plan": "failure", "work": "skipped"},
+                     {"images": '["psql"]', "plan": "failure", "work": "success"},
                      {"images": "", "work": "skipped"}, {"images": None, "work": "skipped"},
                      {"images": "[", "work": "skipped"},
                      {"images": '"psql"', "work": "success"}, {"images": '["stranger"]', "work": "success"}):
