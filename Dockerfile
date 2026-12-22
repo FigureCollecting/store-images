@@ -12,7 +12,7 @@
 # defence against a hostile edit to this file, which is code-reviewed.
 # Build arguments come from images/<app>.env via scripts/build.sh; target = the app name.
 # Every RUN has no network, except the two that fetch the pinned source tree and its go.sum-verified modules.
-ARG GO_IMAGE=docker.io/library/golang:1.27.4@sha256:205c7636d74e0ffbe3d007162df7d74f859f5a8c8322dfb9f907977686c126cf
+ARG GO_IMAGE=docker.io/library/golang:1.27.5@sha256:3e9fdd830830e9c6005d172aefd8a14aa1fd193c9975c6cb244b7810173f6d1a
 ARG ROOT_IMAGE=gcr.io/distroless/static:latest@sha256:47b2d72ff90843eb8a768b5c2f89b40741843b639d065b9b937b07cd59b479c6
 # The same pin as UPSTREAM_IMAGE in images/victoria-traces.env, which scripts/build.sh passes.
 ARG UPSTREAM_IMAGE=docker.io/victoriametrics/victoria-traces:v0.13.0@sha256:3018df8f99429d7d3029167ab9f70848bf0a778c31c49dff16c86c7e34759fbd

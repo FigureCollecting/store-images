@@ -19,13 +19,13 @@ A third recipe rebuilds Tailscale's container image, `ghcr.io/figurecollecting/t
 
 | Image | Upstream tag (commit) | Upstream Go | Ours | Module moved | Fixes |
 |---|---|---|---|---|---|
-| victoria-traces | v0.13.0 (f0295d1f7) | 1.27.3 | 1.27.4 | klauspost/compress v1.20.1 -> v1.20.4 | CVE-2026-97054 (Go), CVE-2026-116591 (compress) |
+| victoria-traces | v0.13.0 (f0295d1f7) | 1.27.3 | 1.27.5 | klauspost/compress v1.20.1 -> v1.20.4 | CVE-2026-97044, CVE-2026-97047, CVE-2026-97048, CVE-2026-97049, CVE-2026-97050, CVE-2026-97053, CVE-2026-97054 (Go), CVE-2026-116591 (compress) |
 
-Upstream's master had neither change on 2026-11-20. v1.20.4 is the current compress release and the one
-VictoriaLogs v1.54.0 ships.
+v0.13.0 is upstream's newest release, and its master still builds with Go 1.27.3 (2026-12-22). v0.13.0-fc1 was
+built with Go 1.27.4 and fails the scan gate on the six Go CVEs fixed in 1.27.5.
 
-VictoriaLogs is no longer rebuilt here. Upstream's v1.54.0 image is built with Go 1.27.4 and
-klauspost/compress v1.20.4 and passed the scan gate on 2026-11-20, so consumers pin upstream's image.
+VictoriaLogs is no longer rebuilt here. Upstream's v1.56.0 image is built with Go 1.27.5 and passed the scan gate
+on 2026-12-22, so consumers pin upstream's image; v1.54.0 (Go 1.27.4) no longer passes.
 The last recipe (v1.53.0-fc1) is in this repository's history; the published package stays.
 `watch/victoria-logs.env` keeps it on the weekly upstream-watch (no build), so a newer upstream release is
 still flagged.
@@ -44,14 +44,15 @@ UI assets match it.
 - Every bundled data source we do not use is removed. Jaeger stays, because it reads VictoriaTraces'
   `/select/jaeger`. The whole file system is one layer, so the removed files are in no layer (a second
   layer, from `WORKDIR`, is empty).
-- The backends of the two data sources are rebuilt from their release tags with Go 1.27.4 and the
-  dependency fixes upstream has on main but has not released (`patches/grafana-jaeger.patch`,
+- The backends of the two data sources are rebuilt from their release tags with Go 1.27.5 and
+  dependency fixes that no release of theirs has yet (`patches/grafana-jaeger.patch`,
   `patches/grafana-vlogs.patch`), with the flags of upstream's own binaries. A rebuilt backend no
   longer matches its plugin's signature manifest, so the manifest is removed and these two plugins,
   and no others, are allowed to load unsigned. Because nothing then verifies their files at start,
   both plugin trees (`/usr/share/grafana/plugins` and `data/plugins-bundled`, where Jaeger lives) are
   root-owned and the Grafana user cannot write, rename or add anything in them.
-- Alpine's `zlib`, `libcrypto3` and `libssl3` are moved to the fixed packages (pinned, sha256-verified files).
+- Alpine's `zlib`, `libcrypto3`, `libssl3`, `busybox`, `busybox-binsh` and `ssl_client` are moved to the
+  fixed packages (pinned, sha256-verified files).
 - Defaults, set as environment variables so that a mounted `grafana.ini` does not undo them: no usage
   reporting, no update checks for Grafana or plugins, no news feed, no plugin catalog, no preinstalled
   or run-time plugin installs, no gravatar, no external snapshots, no Grafana Cloud Migration, and the
@@ -67,24 +68,30 @@ UI assets match it.
 
 | Component | Upstream | Ours |
 |---|---|---|
-| Grafana server | release build bd75498687 (tag v13.3.2, b8e90ef2a9): Go 1.27.4, thrift v0.25.0 | upstream's binary, unchanged; frontend and the rest unchanged, non-root as upstream (uid 472) |
-| victoriametrics-logs-datasource | v0.34.0 (a5450dee43): Go 1.27.2, x/net v0.60.0, compress v1.19.2 | Go 1.27.4, x/net v0.62.0, compress v1.20.4 (upstream 2d682142, 12c4778f on main) |
-| Jaeger data source | v13.0.8 (7bf6c164d5): Go 1.27.3, x/net v0.61.0 | Go 1.27.4, x/net v0.62.0 (upstream cb0d47d1 on main) |
+| Grafana server | release build faf95479d8 (tag v13.3.4, e0196caa35): Go 1.27.5, openfga v1.23.0 | upstream's binary, unchanged; frontend and the rest unchanged, non-root as upstream (uid 472) |
+| victoriametrics-logs-datasource | v0.34.0 (a5450dee43): Go 1.27.2, x/net v0.60.0, compress v1.19.2 | Go 1.27.5, x/net v0.65.0, compress v1.20.4 |
+| Jaeger data source | v13.0.9 (d4341ae985): Go 1.27.3, x/net v0.63.0 | Go 1.27.5, x/net v0.65.0 |
 | zlib (Alpine 3.24) | 1.3.2-r1 | 1.4-r0 |
-| libcrypto3 (Alpine 3.24) | 3.5.9-r0 | 3.5.9-r1 |
-| libssl3 (Alpine 3.24) | 3.5.9-r0 | 3.5.9-r1 |
+| libcrypto3 (Alpine 3.24) | 3.5.9-r0 | 3.5.10-r0 |
+| libssl3 (Alpine 3.24) | 3.5.9-r0 | 3.5.10-r0 |
+| busybox (Alpine 3.24) | 1.37.0-r31 | 1.37.0-r35 |
+| busybox-binsh (Alpine 3.24) | 1.37.0-r31 | 1.37.0-r35 |
+| ssl_client (Alpine 3.24) | 1.37.0-r31 | 1.37.0-r35 |
 
-Grafana's own server binary is upstream's binary, unchanged. 13.3.2 fixes CVE-2026-107561 and
-CVE-2026-88960 in the server's own code, and its release commit names the two security patches. Before
-13.3.2 the server was rebuilt here, only to move `github.com/apache/thrift` to v0.25.0, which 13.3.2
-ships. The build fails unless upstream's binary was built by Go 1.27.4 from Grafana's server package
-with `github.com/apache/thrift` v0.25.0 (not replaced), and reports
-`Version 13.3.2 (commit: bd75498687, branch: release-13.3.2#patched)`. Upstream builds its release
-binaries from that private branch; the public tag's commit is b8e90ef2a9, and the two differ (see
-Known limits).
+Grafana's own server binary is upstream's binary, unchanged. 13.3.4 is built with Go 1.27.5 and ships
+`github.com/openfga/openfga` v1.23.0, which fixes CVE-2026-137181. Its changelog lists seven CVEs fixed in Grafana's own
+code, and 13.3.3's lists two more, among them CVE-2026-88965. The build fails unless upstream's binary was
+built by Go 1.27.5 from Grafana's server package with openfga v1.23.0 (not replaced), and reports
+`Version 13.3.4 (commit: faf95479d8, branch: release-13.3.4#patched)`.
+
+The two backends need the rebuild for CVE-2026-97044, which is in Go before 1.27.5 and in `golang.org/x/net`
+before v0.64.0, and the other Go CVEs fixed in 1.27.5. No release of either plugin has both fixes
+(2026-12-22). x/net v0.65.0 is the version Grafana 13.3.4's server ships; the patches also move `golang.org/x/sys`
+and `golang.org/x/text` to the versions it requires. The VictoriaLogs data source stays on v0.34.0: v0.35.0
+has breaking changes to queries and requires VictoriaLogs v1.54.0, so moving it is a separate change.
 
 The weekly `upstream-watch` reports a newer Grafana release, including Grafana's out-of-band security
-releases (`v13.3.2+security-01`), which are newer than their base.
+releases (`v13.3.4+security-01`), which are newer than their base.
 
 Go back to a plugin's own signed backend when its upstream releases one with the fixes.
 
@@ -132,23 +139,17 @@ their purpose and no default covers it. Git Sync is the exception, and it is off
 
 With these defaults the server made no DNS query and no outbound connection in a run that called the
 avatar, grafana.com proxy, plugin install, external snapshot, Cloud Migration and Git Sync endpoints as
-admin and then opened 54 pages of the UI in a browser (checked 2026-11-19 on the image of the previous Grafana release; not repeated for 13.3.2, whose
-outbound settings are the same).
+admin and then opened 54 pages of the UI in a browser (checked 2026-11-19 on an image of an earlier 13.3
+release; not repeated for 13.3.4, whose outbound settings are the same).
 
 Known limits:
 
-- Upstream's 13.3.2 server binary is not a build of the public tag. Rebuilt from tag b8e90ef2a9 with
-  Go 1.27.4 and upstream's four version stamps, the server has the same `go version -m` output but not
-  the same bytes: 5 symbols exist only in the tag build. They come from two public non-security commits
-  that upstream's binary lacks, #138361 (retry of the basic-role seeder lock) and #138800 (Azure
-  Monitor multi-resource fan-out). Upstream's binary carries both security patches (checked 2026-11-25
-  by symbols and strings). #138800 is in the Azure Monitor data source, which the viewer does not use.
-  #138361 runs at every start: if a start is killed while it seeds basic roles, each start in the next
-  2 minutes exits with "there is already a lock for this actionName: oss-ac-basic-role-seeder", where
-  the tag's build waits for the lock (checked 2026-11-25). Kubernetes restarts the pod, and it starts
-  once the lock is 2 minutes old. The image label
-  `com.figurecollecting.upstream.commit` names the tag commit, not the build commit bd75498687, which
-  is not in the public repository.
+- Upstream builds its release binaries from a private branch (`release-13.3.4#patched`, build commit
+  faf95479d8, not in the public repository), so the server is not a build of the public tag. How the two
+  differ was not checked for 13.3.4. In 13.3.2 upstream's binary lacked two public commits, #138361 (a start
+  that finds the seeder lock of a killed start waits for it instead of exiting) and #138800; 13.3.4's binary
+  has both (checked 2026-12-22 by symbols). The image label `com.figurecollecting.upstream.commit` names the
+  tag commit.
 - The operator's browser still fetches from third parties in at least three cases, all upstream
   behaviour. The VictoriaLogs plugin's page (`/plugins/victoriametrics-logs-datasource`) shows its
   README, whose 20 images load from github.com. Upstream's frontend bundles FingerprintJS, which
@@ -169,12 +170,9 @@ Known limits:
 - Provisioning files must be mounted; the Grafana user cannot create them in `/etc/grafana/provisioning`.
 - `scripts/check_pins.py` reads a `DOCKERFILE=` line in `images/*.env` only when it starts the line
   (not `export DOCKERFILE=` or an indented one), and skips Dockerfiles under dot directories.
-- The `zlib`, `libcrypto3` and `libssl3` pins are files on Alpine's CDN, which keeps only the current package
-  version. When Alpine supersedes 1.4-r0 (or 3.5.9-r1) the URL returns 404 and the Grafana build fails until it is re-pinned. Nothing
-  watches for that.
-- A clean Grafana build that still rebuilt the server left about 17.7 GB of BuildKit state in one local
-  measurement, and the scanners need about 5 GB of databases. CI ran the `grafana` leg on the GitHub
-  runner at `a3daa23` and it passed (scan gate, smoke 52/52). The leg took about 10 minutes.
+- The `zlib`, `libcrypto3`, `libssl3`, `busybox`, `busybox-binsh` and `ssl_client` pins are files on
+  Alpine's CDN, which keeps only the current package version. When Alpine supersedes 1.4-r0, 3.5.10-r0 or
+  1.37.0-r35 the build fails (404 or a checksum mismatch) until it is re-pinned. Nothing watches for that.
 - A `+security-NN` release cannot be the image tag as written, because `+` is not allowed in one.
 - The Prometheus, Loki, Tempo and other bundled data sources are absent. Grafana logs two errors at
   start about the missing Prometheus plugin.
@@ -182,38 +180,41 @@ Known limits:
 ## Tailscale
 
 `Dockerfile.tailscale` starts from upstream's `tailscale/tailscale` image of a release tag, pinned by
-digest, and changes four things. The image is published as
-`ghcr.io/figurecollecting/tailscale:v1.104.7-fc2`. v1.104.7-fc1 had upstream's OpenSSL.
+digest, and changes its three binaries and six Alpine packages. The image is published as
+`ghcr.io/figurecollecting/tailscale:v1.104.7-fc3`. v1.104.7-fc1 had upstream's OpenSSL; v1.104.7-fc2 had
+OpenSSL 3.5.9-r2 and upstream's busybox; both were built with Go 1.27.4 and x/net v0.62.0.
 
 | Component | Upstream v1.104.7 (cbc74fe48e) | Ours | Fixes |
 |---|---|---|---|
-| `golang.org/x/net` in `tailscale`, `tailscaled`, `containerboot` | v0.60.0 | `golang.org/x/net` v0.62.0 (upstream d064d751 on main) | CVE-2026-78661 |
+| Go (Tailscale's fork) in `tailscale`, `tailscaled`, `containerboot` | 1.27.4 (1635316a95) | 1.27.5 (b82362c376) | CVE-2026-97044, CVE-2026-97047, CVE-2026-97048, CVE-2026-97049, CVE-2026-97050, CVE-2026-97053 |
+| `golang.org/x/net` in the same three | v0.60.0 | `golang.org/x/net` v0.65.0 (upstream 69752436 on main) | CVE-2026-97044 (fixed in v0.64.0), CVE-2026-78661 (fixed in v0.62.0) |
 | `github.com/klauspost/compress` in `tailscale`, `tailscaled` | v1.20.0 | `github.com/klauspost/compress` v1.20.2 (upstream 46f93879 on main) | CVE-2026-116591 |
 | zlib (Alpine 3.22) | 1.3.2-r1 | zlib 1.4-r0 (a pinned, sha256-verified file) | CVE-2026-4738 |
-| libcrypto3, libssl3 (Alpine 3.22) | 3.5.9-r0 | libcrypto3 and libssl3 3.5.9-r2 (pinned, sha256-verified files) | CVE-2026-124709 (fixed in -r2); CVE-2026-107496, CVE-2026-88823, CVE-2026-95691, CVE-2026-95692 (fixed in -r1) |
+| libcrypto3, libssl3 (Alpine 3.22) | 3.5.9-r0 | libcrypto3 and libssl3 3.5.10-r0 (pinned, sha256-verified files) | CVE-2026-107494 (fixed in 3.5.10-r0); CVE-2026-124709 (fixed in 3.5.9-r2); CVE-2026-107496, CVE-2026-88823, CVE-2026-95691, CVE-2026-95692 (fixed in 3.5.9-r1) |
+| busybox, busybox-binsh, ssl_client (Alpine 3.22) | 1.37.0-r20 | busybox, busybox-binsh and ssl_client 1.37.0-r24 (pinned, sha256-verified files) | CVE-2026-140044, CVE-2026-38754, CVE-2026-38753, CVE-2026-38755, CVE-2026-124747 (fixed in -r21 to -r24) |
 
-Upstream's v1.104.7 image fails the scan gate on the first three (checked 2026-11-23: trivy reports the
-first, grype the other two). On 2026-11-25 the gate also failed v1.104.7-fc1 on OpenSSL: trivy reports
-CVE-2026-124709 (fixed in 3.5.9-r2), grype the four fixed in 3.5.9-r1. Both module versions are the
-ones upstream's own v1.106.0 tag ships; `release-branch/1.104` had neither on that day.
+Upstream's v1.104.7 image fails the scan gate on every row. Its newest image, v1.106.6, still fails on Go, x/net
+and busybox, and v1.106.7 has no image yet (2026-12-22), so the recipe stays on v1.104.7.
 
-The three binaries are built from the clean tag plus `patches/tailscale.patch` (the two module lines in
-`go.mod` and their `go.sum` lines) with upstream's toolchain, Tailscale's fork of Go at the revision
-the tag's `go.toolchain.rev` names (a pinned, sha256-verified download), and with the build tags, CGO
-setting, `-trimpath` and version stamps of upstream's container build. Built this way without the
-patch, the three binaries are byte-identical to the ones in upstream's image (checked 2026-11-23). The
-build fails unless each patched binary differs from upstream's only in the two modules and in the two
-marks Go puts on a build from a changed tree: `go version -m` reports the module as `v1.104.7+dirty`
+The three binaries are built from the clean tag plus `patches/tailscale.patch`, with the build tags, CGO setting,
+`-trimpath` and version stamps of upstream's container build. The patch changes `go.mod` and `go.sum` only: x/net
+and compress, and the nine other `golang.org/x` modules that x/net v0.65.0 raises (crypto, sys, term and text,
+which it requires, and mod, sync, telemetry and tools, which follow). The toolchain is Tailscale's fork of Go at its Go 1.27.5
+commit, a pinned, sha256-verified download; the tag's `go.toolchain.rev` names the 1.27.4 commit of the same
+branch, 29 commits earlier, and the build checks that too. Built with the tag's toolchain and without the patch,
+the three binaries are byte-identical to the ones in upstream's image (checked 2026-11-23). The
+build fails unless each patched binary differs from upstream's only in the Go version, the moved modules and the
+two marks Go puts on a build from a changed tree: `go version -m` reports the module as `v1.104.7+dirty`
 and `vcs.modified=true`, because `go.mod` and `go.sum` are changed.
 
 Everything else is upstream's: the Alpine base and its other packages, the iptables links, the command
 (`/usr/local/bin/containerboot`), no entrypoint and no user. Like upstream's image it runs as root
 unless the deployment sets a user, so a deployment written for upstream's image needs only the image
 line changed. The version stamps are upstream's too: the short and long versions are v1.104.7's
-(`1.104.7-tcbc74fe48`), and `tailscale version` prints upstream's commit with `-dirty` appended, which
-Tailscale adds by itself to a build from a changed tree. That mark, the label set and `go version -m` on
+(`1.104.7-tcbc74fe48`). `tailscale version` prints upstream's commit with `-dirty` appended, which
+Tailscale adds by itself to a build from a changed tree, and our Go. Those marks, the label set and `go version -m` on
 a binary tell the two images apart. The whole file system is one layer, so the replaced binaries and the
-old zlib and OpenSSL are in no layer.
+old zlib, OpenSSL and busybox are in no layer.
 
 The smoke test gives no container a network or a key, so it joins no tailnet. It compares the image
 with upstream's (config, version output, and every path of the file system), reads the three
@@ -224,16 +225,16 @@ It does not exercise a tunnel, the outbound proxy or `tailscale serve`; those ne
 Delete the recipe when an upstream release passes the gate: the weekly `upstream-watch` fails on a
 newer stable release and asks for `scripts/scan.sh` on upstream's image of it. If it passes, re-pin
 consumers to upstream's image and delete `images/tailscale.env`, `Dockerfile.tailscale`,
-`patches/tailscale.patch` and `scripts/smoke-tailscale.sh`. Upstream tagged v1.106.0, with both module
-changes, on 2026-11-23; its image was not published yet when this recipe was written.
+`patches/tailscale.patch` and `scripts/smoke-tailscale.sh`. Upstream's main has Go 1.27.5 and x/net v0.65.0
+since 2026-12-11; no release has them yet.
 
 Known limits:
 
-- The zlib, `libcrypto3` and `libssl3` pins are files on Alpine's CDN, which keeps only the current
-  package version. When Alpine supersedes 1.4-r0 (or 3.5.9-r2) in v3.22 the URL returns 404 and the
-  build fails until it is re-pinned.
+- The zlib, `libcrypto3`, `libssl3`, `busybox`, `busybox-binsh` and `ssl_client` pins are files on Alpine's
+  CDN, which keeps only the current package version. When Alpine supersedes 1.4-r0, 3.5.10-r0 or 1.37.0-r24
+  in v3.22 the build fails (404 or a checksum mismatch) until it is re-pinned.
 - `apk add` of a file records the package in `/etc/apk/world`, pinned to that file's checksum. A
-  later `apk upgrade` inside the image, which nothing here runs, would refuse to move the three packages.
+  later `apk upgrade` inside the image, which nothing here runs, would refuse to move the six packages.
 - The Tailscale toolchain is a release asset of `github.com/tailscale/go`, verified by checksum only.
 - The Tailscale binaries are static Go and do not load OpenSSL; `apk` and `ssl_client` in the image do.
 
@@ -244,12 +245,11 @@ Alpine packages or on tools inside the image. Each is upstream's image (or Alpin
 `apk upgrade` and a few named changes, flattened into one layer so the replaced files are in no layer. The
 command, entrypoint, environment, port and working directory are upstream's, and the smoke test compares them
 with the registry's. Nothing in the layout is new: `images/<app>.env`, `Dockerfile.<app>`,
-`scripts/smoke-<app>.sh`, a unit test, and the build, scan gate and smoke in the pull request and publish
-matrices. The build is not reproducible byte for byte (`apk upgrade` and the npm registry answer with what
+`scripts/smoke-<app>.sh` and a unit test. The build is not reproducible byte for byte (`apk upgrade` and the npm registry answer with what
 is current); what the build produced is what is scanned, smoked and published.
 
-Each definition has `WATCH_ACTION=retire`: delete the recipe (its `.env`, Dockerfile, smoke and test, and
-the matrix entries) once upstream's own image passes the gate. The weekly upstream-watch asks for that scan
+Each definition has `WATCH_ACTION=retire`: delete the recipe (its `.env`, Dockerfile, smoke and test)
+once upstream's own image passes the gate. The weekly upstream-watch asks for that scan
 when a newer release appears.
 
 ### node-npm

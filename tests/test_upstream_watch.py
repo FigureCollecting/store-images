@@ -126,11 +126,11 @@ class WatchTest(unittest.TestCase):
         self.assertNotIn("server rebuild", out)
 
     def test_the_grafana_definition_in_this_repository_has_no_server_rebuild_to_drop(self):
-        # 13.3.2 ships thrift v0.25.0 itself, so the recipe uses upstream's server and the watch gives no advice.
+        # 13.3.4 ships openfga v1.23.0 itself, so the recipe uses upstream's server and the watch gives no advice.
         env = upstream_watch.read_env(os.path.join(os.path.dirname(__file__), "..", "images", "grafana.env"))
         self.assertNotIn("UPSTREAM_PATCH_MODULE", env)
         self.assertNotIn("UPSTREAM_PATCH_VERSION", env)
-        self.assertEqual(env.get("UPSTREAM_FIXED_MODULE"), "github.com/apache/thrift")
+        self.assertEqual(env.get("UPSTREAM_FIXED_MODULE"), "github.com/openfga/openfga")
 
     def test_no_newer_release_passes(self):
         self.images(victoria_logs=VL, victoria_traces=VT)
