@@ -42,7 +42,7 @@ def targets(root, resolve):
         tag = env.get("UPSTREAM_TAG", "")
         if len(digest) != 64:
             yield name, None, f"UPSTREAM_IMAGE '{ref}' is not pinned by digest"
-        elif ref.rpartition(":")[2] not in (tag, tag.removeprefix("v")):
+        elif tag.removeprefix("v") != ref.rpartition(":")[2].removeprefix("v").partition("-")[0]:  # 9.1.5-alpine is 9.1.5
             yield name, None, f"UPSTREAM_IMAGE {ref} is not the watched tag {tag}"
         else:
             yield name, env["UPSTREAM_IMAGE"], None

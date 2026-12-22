@@ -325,8 +325,9 @@ PING, a set and a get, and removes the container by the id it recorded.
 - Pull requests: unit tests and the pin check, then build, scan gate and smoke for the images the change
   touches. No push, no secrets. `scripts/plan_images.py` picks them: an image's own files (its definition, the
   Dockerfile it names, its patches, its smoke test) judge that image; the README, the tests, `watch/` and the two
-  scheduled workflows judge none; every other file, a new one included, judges all of them. A base that cannot be
-  compared judges all of them too.
+  scheduled workflows judge none; the workflow and the scripts that pick and report judge one canary, psql,
+  because they are in no image; every other file, a new one included, judges all of them, and so do a change to the
+  workflow's `BUILDKIT_IMAGE`, which builds them, and a base that cannot be compared.
 - `images judged` is the check to require. It fails unless every planned image was built and passed, and names the
   images it judged and the ones it did not.
 - Daily `published-scan`: `scripts/scan_published.py` scans the current tag of every `images/` definition, by the

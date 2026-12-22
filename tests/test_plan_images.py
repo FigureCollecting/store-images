@@ -54,10 +54,24 @@ class OwnersTest(unittest.TestCase):
 
     def test_a_shared_file_judges_every_image(self):
         for path in ("scripts/scan.sh", "scripts/build.sh", "scripts/gate.py", "scripts/smoke.sh",
-                     "scripts/rootfs_diff.py", "scripts/check_pins.py", "scripts/plan_images.py", "scripts/judge.py",
-                     ".github/workflows/images.yml", ".dockerignore"):
+                     "scripts/rootfs_diff.py", "scripts/check_pins.py", ".dockerignore", plan_images.BUILDKIT_CHANGED):
             with self.subTest(path=path):
                 self.assertEqual(self.judged(path, "images/psql.env"), ALL)
+
+    def test_the_selection_itself_judges_one_canary(self):
+        # These choose and report; they are not in any image. One real image proves the workflow still works.
+        for path in (".github/workflows/images.yml", "scripts/plan_images.py", "scripts/judge.py",
+                     "scripts/scan_published.py", "scripts/upstream_watch.py"):
+            with self.subTest(path=path):
+                self.assertEqual(self.judged(path), ["psql"])
+                self.assertEqual(self.judged(path, "Dockerfile.grafana"), ["grafana", "psql"])
+                self.assertEqual(self.judged(path, "scripts/build.sh"), ALL)
+        plan = plan_images.plan([".github/workflows/images.yml"], DEFS, DEFS)
+        self.assertEqual(plan.images, {"psql": ["canary for .github/workflows/images.yml"]})
+
+    def test_without_the_canary_the_selection_judges_every_image(self):
+        defs = {k: v for k, v in DEFS.items() if k != "psql"}
+        self.assertEqual(self.judged("scripts/judge.py", defs=defs), sorted(defs))
 
     def test_a_file_nobody_claims_judges_every_image(self):
         for path in ("new-directory/file", "patches/unknown.patch", "scripts/smoke-unknown.sh", "Dockerfile.unknown",
@@ -140,6 +154,13 @@ class ThisRepositoryTest(unittest.TestCase):
                          {"grafana", "tailscale", "victoria-traces"})
         self.assertEqual(self.hidden_by("NO_IMAGE", lambda real: re.compile("^scripts/")), every)
 
+    def test_a_canary_list_that_swallows_an_images_inputs_is_caught(self):
+        self.assertEqual(self.hidden_by("SELECTION", lambda real: re.compile("^(patches|scripts)/")),
+                         set(self.defs) - {plan_images.CANARY})
+
+    def test_the_canary_is_an_image_of_this_repository(self):
+        self.assertIn(plan_images.CANARY, self.defs)
+
     def test_a_patch_nobody_claims_hides_nothing(self):
         self.assertEqual(self.hidden_by("owners", lambda real: lambda path, defs: (
             set() if path.startswith("patches/") else real(path, defs))), set())
@@ -209,6 +230,22 @@ class GitTest(unittest.TestCase):
         self.commit()
         self.git("merge", "-q", "--no-ff", "-m", "merge", "topic")
         self.assertEqual(self.run_plan("--base", "HEAD^1")[1], ["psql"])
+
+    def test_a_workflow_change_judges_the_canary_but_a_new_buildkit_judges_every_image(self):
+        workflow = "env:\n  BUILDKIT_IMAGE: example/buildkit:{}\njobs: {}\n"
+        self.write(".github/workflows/images.yml", workflow.format("v1", "one"))
+        first = self.commit()
+        self.write(".github/workflows/images.yml", workflow.format("v1", "two"))
+        second = self.commit()
+        self.assertEqual(self.run_plan("--base", first)[1], ["psql"])
+        self.write(".github/workflows/images.yml", workflow.format("v2", "two"))
+        third = self.commit()
+        rc, images, said = self.run_plan("--base", second)
+        self.assertEqual(images, ALL)
+        self.assertIn(plan_images.BUILDKIT_CHANGED, said)
+        self.git("rm", "-q", ".github/workflows/images.yml")
+        self.commit()
+        self.assertEqual(self.run_plan("--base", third)[1], ALL)
 
     def test_a_renamed_file_counts_as_both_names(self):
         self.git("mv", "Dockerfile.psql", "Dockerfile.stray")
@@ -327,6 +364,17 @@ class WorkflowTest(unittest.TestCase):
         self.assertIn("needs: [unit, plan, verify, publish]", job)
         self.assertIn("NEEDS: ${{ toJSON(needs) }}", job)
         self.assertIn("scripts/judge.py --work", job)
+
+    def test_every_judged_image_is_built_scanned_and_smoked_in_that_order(self):
+        # A workflow change judges only a canary, so the steps every image gets are pinned here.
+        steps = ['run: scripts/build.sh "$APP" archive "$RUNNER_TEMP/$APP.tar"',
+                 'run: scripts/scan.sh "$APP" "$RUNNER_TEMP/$APP.tar" "$RUNNER_TEMP/scan-$APP"',
+                 'run: scripts/smoke.sh "$APP" "$RUNNER_TEMP/$APP.tar"']
+        for job, want in (("verify", steps),
+                          ("publish", steps + ['run: scripts/build.sh "$APP" push "$RUNNER_TEMP/$APP.tar"'])):
+            with self.subTest(job=job):
+                self.assertEqual(re.findall(r"(?m)^\s+(run: .*)$", self.jobs[job]), want)
+                self.assertEqual(len(re.findall(r"(?m)^\s+if:", self.jobs[job])), 1)  # the job's own, on no step
 
     def test_nothing_may_fail_quietly(self):
         self.assertNotIn("continue-on-error", self.text)

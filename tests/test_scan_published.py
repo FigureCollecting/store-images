@@ -94,6 +94,13 @@ class ScanPublishedTest(unittest.TestCase):
         self.assertEqual(rc, 2)
         self.assertRegex(said, r"::error [^\n]*three[^\n]*v9")
 
+    def test_a_watched_image_may_name_a_variant_of_the_tag(self):
+        for tag, name, rc in (("9.1.5", "9.1.5-alpine", 0), ("v9", "9", 0), ("9.1.5", "9.1.50", 2), ("9.1.5", "latest", 2)):
+            with self.subTest(tag=tag, name=name):
+                self.write("watch/three.env",
+                           f"UPSTREAM_TAG={tag}\nUPSTREAM_IMAGE=docker.io/example/three:{name}@{DIGEST}\n")
+                self.assertEqual(self.run_scan()[0], rc)
+
     def test_no_definitions_is_an_error(self):
         for path in glob.glob(os.path.join(self.dir, "*", "*.env")):
             os.unlink(path)

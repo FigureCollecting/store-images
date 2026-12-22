@@ -5,8 +5,9 @@
 
 An image is judged when one of its own files changed: images/<app>.env, the Dockerfile it names,
 patches/<app>.patch or patches/<app>-*.patch, or its own smoke test. The files in NO_IMAGE are read by no build and
-judge nothing. Every other file, known or not, judges every image: a shared script, the workflow, a new directory.
-If the base cannot be compared, every image is judged. --unpublished also judges an image whose tag
+judge nothing. The files in SELECTION choose and report but are in no image; they judge one image, CANARY, to show
+that the workflow still works. The exception is the workflow's BUILDKIT_IMAGE, which builds every image.
+Every other file, known or not, judges every image: a shared build, scan or smoke script, a new directory. If the base cannot be compared, every image is judged. --unpublished also judges an image whose tag
 <UPSTREAM_TAG>-<FC_REVISION> is not in the registry, so a push that publishes picks up what an earlier run did not.
 
 Prints one line per image, judged or not, also to GITHUB_STEP_SUMMARY; writes images=<JSON list> to GITHUB_OUTPUT.
@@ -26,6 +27,11 @@ from upstream_watch import parse_env, read_env
 # Text, tests and checks that no build, scan or smoke reads. Anything not listed here or owned by an image is shared.
 NO_IMAGE = re.compile(r"^(README\.md|tests/.+|watch/[^/]+\.env"
                       r"|\.github/workflows/(upstream-watch|published-scan)\.yml)$")
+WORKFLOW = ".github/workflows/images.yml"
+SELECTION = re.compile(r"^(\.github/workflows/images\.yml|scripts/(plan_images|judge|scan_published|upstream_watch)\.py)$")
+CANARY = "psql"
+BUILDKIT = re.compile(r"(?m)^\s*BUILDKIT_IMAGE:.*$")
+BUILDKIT_CHANGED = f"BUILDKIT_IMAGE in {WORKFLOW}"  # stands in the changed paths for that one line; nobody owns it
 DIGEST = re.compile(r"^sha256:[0-9a-f]{64}$")
 # images: {name: [reason, ...]}; removed: definitions the base has and this commit does not.
 Plan = collections.namedtuple("Plan", "images removed")
@@ -64,6 +70,9 @@ def plan(paths, defs, base_defs):
     for path in sorted(paths):
         if NO_IMAGE.match(path):
             continue
+        if SELECTION.match(path) and CANARY in defs:
+            images[CANARY].append(f"canary for {path}")
+            continue
         claimed = owners(path, defs) | owners(path, base_defs)
         for name in (claimed & set(defs)) if claimed else defs:
             images[name].append(path)
@@ -78,6 +87,11 @@ def compare(root, base):
     """(changed paths, definitions at the base); a renamed file counts under both names."""
     commit = git(root, "rev-parse", "--verify", "--quiet", "--end-of-options", f"{base}^{{commit}}").strip()
     paths = [p for p in git(root, "diff", "--name-only", "--no-renames", "-z", commit, "HEAD", "--").split("\0") if p]
+    if WORKFLOW in paths:
+        pins = [BUILDKIT.findall(git(root, "show", f"{rev}:{WORKFLOW}"))
+                if git(root, "ls-tree", "--name-only", rev, WORKFLOW) else [] for rev in (commit, "HEAD")]
+        if pins[0] != pins[1]:
+            paths.append(BUILDKIT_CHANGED)
     names = [p for p in git(root, "ls-tree", "-z", "--name-only", commit, "images/").split("\0") if p.endswith(".env")]
     return paths, {os.path.basename(p)[: -len(".env")]: parse_env(git(root, "show", f"{commit}:{p}").splitlines())
                    for p in names}

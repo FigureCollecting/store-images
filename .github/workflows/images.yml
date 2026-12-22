@@ -2,7 +2,8 @@ name: images
 
 # Pull requests: build the images the change touches, scan them (trivy AND grype, fail on any fixable
 # HIGH/CRITICAL), and smoke-run them. No registry push, no secrets. scripts/plan_images.py picks the images: one
-# image's own files judge that image, any shared or unknown file judges all of them.
+# image's own files judge that image, any shared or unknown file judges all of them, and a change to this file or
+# to the scripts that pick and report judges one canary (all of them if BUILDKIT_IMAGE below changes).
 # Push to main: the same, also for an image whose tag is not in the registry yet, then publish the scanned image to
 # ghcr.io with SBOM + provenance attestations.
 # "images judged" is the check to require: it fails unless every planned image passed, and names the ones judged and
