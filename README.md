@@ -182,38 +182,43 @@ Known limits:
 ## Tailscale
 
 `Dockerfile.tailscale` starts from upstream's `tailscale/tailscale` image of a release tag, pinned by
-digest, and changes four things. The image is published as
-`ghcr.io/figurecollecting/tailscale:v1.104.7-fc2`. v1.104.7-fc1 had upstream's OpenSSL.
+digest, and changes its three binaries and six Alpine packages. The image is published as
+`ghcr.io/figurecollecting/tailscale:v1.104.7-fc3`. v1.104.7-fc1 had upstream's OpenSSL; v1.104.7-fc2 had
+OpenSSL 3.5.9-r2 and upstream's busybox; both were built with Go 1.27.4 and x/net v0.62.0.
 
 | Component | Upstream v1.104.7 (cbc74fe48e) | Ours | Fixes |
 |---|---|---|---|
-| `golang.org/x/net` in `tailscale`, `tailscaled`, `containerboot` | v0.60.0 | `golang.org/x/net` v0.62.0 (upstream d064d751 on main) | CVE-2026-78661 |
+| Go (Tailscale's fork) in `tailscale`, `tailscaled`, `containerboot` | 1.27.4 (1635316a95) | 1.27.5 (b82362c376) | CVE-2026-97044, CVE-2026-97047, CVE-2026-97048, CVE-2026-97049, CVE-2026-97050, CVE-2026-97053 |
+| `golang.org/x/net` in the same three | v0.60.0 | `golang.org/x/net` v0.65.0 (upstream 69752436 on main) | CVE-2026-97044 (fixed in v0.64.0), CVE-2026-78661 (fixed in v0.62.0) |
 | `github.com/klauspost/compress` in `tailscale`, `tailscaled` | v1.20.0 | `github.com/klauspost/compress` v1.20.2 (upstream 46f93879 on main) | CVE-2026-116591 |
 | zlib (Alpine 3.22) | 1.3.2-r1 | zlib 1.4-r0 (a pinned, sha256-verified file) | CVE-2026-4738 |
-| libcrypto3, libssl3 (Alpine 3.22) | 3.5.9-r0 | libcrypto3 and libssl3 3.5.9-r2 (pinned, sha256-verified files) | CVE-2026-124709 (fixed in -r2); CVE-2026-107496, CVE-2026-88823, CVE-2026-95691, CVE-2026-95692 (fixed in -r1) |
+| libcrypto3, libssl3 (Alpine 3.22) | 3.5.9-r0 | libcrypto3 and libssl3 3.5.10-r0 (pinned, sha256-verified files) | CVE-2026-107494 (fixed in 3.5.10-r0); CVE-2026-124709 (fixed in 3.5.9-r2); CVE-2026-107496, CVE-2026-88823, CVE-2026-95691, CVE-2026-95692 (fixed in 3.5.9-r1) |
+| busybox, busybox-binsh, ssl_client (Alpine 3.22) | 1.37.0-r20 | busybox, busybox-binsh and ssl_client 1.37.0-r24 (pinned, sha256-verified files) | CVE-2026-140044, CVE-2026-38754, CVE-2026-38753, CVE-2026-38755, CVE-2026-124747 (fixed in -r21 to -r24) |
 
-Upstream's v1.104.7 image fails the scan gate on the first three (checked 2026-11-23: trivy reports the
-first, grype the other two). On 2026-11-25 the gate also failed v1.104.7-fc1 on OpenSSL: trivy reports
-CVE-2026-124709 (fixed in 3.5.9-r2), grype the four fixed in 3.5.9-r1. Both module versions are the
-ones upstream's own v1.106.0 tag ships; `release-branch/1.104` had neither on that day.
+Upstream's v1.104.7 image fails the scan gate on every row. Its newest image, v1.106.6, still fails on Go, x/net
+and busybox, and v1.106.7 has no image yet (2026-12-22), so the recipe stays on v1.104.7.
 
-The three binaries are built from the clean tag plus `patches/tailscale.patch` (the two module lines in
-`go.mod` and their `go.sum` lines) with upstream's toolchain, Tailscale's fork of Go at the revision
-the tag's `go.toolchain.rev` names (a pinned, sha256-verified download), and with the build tags, CGO
-setting, `-trimpath` and version stamps of upstream's container build. Built this way without the
-patch, the three binaries are byte-identical to the ones in upstream's image (checked 2026-11-23). The
-build fails unless each patched binary differs from upstream's only in the two modules and in the two
-marks Go puts on a build from a changed tree: `go version -m` reports the module as `v1.104.7+dirty`
-and `vcs.modified=true`, because `go.mod` and `go.sum` are changed.
+The three binaries are built from the clean tag plus `patches/tailscale.patch`, with the build tags, CGO setting,
+`-trimpath` and version stamps of upstream's container build. In `go.mod` and `go.sum` the patch moves x/net and
+compress, and the eight other `golang.org/x` modules that x/net v0.65.0 raises (crypto, sys, term and text,
+which it requires, and mod, sync, telemetry and tools, which follow). The toolchain is Tailscale's fork of Go at
+its Go 1.27.5 commit, a pinned, sha256-verified download; the tag's `go.toolchain.rev` names the 1.27.4 commit of
+the same branch, 29 commits earlier. The binaries embed that file and refuse to start if another toolchain built
+them, so the patch moves it too, to the revision upstream's main took for Go 1.27.5 (3f13cf79). No other file changes.
+Built with the tag's toolchain and without the patch,
+the three binaries are byte-identical to the ones in upstream's image (checked 2026-11-23). The
+build fails unless each patched binary differs from upstream's only in the Go version, the moved modules and the
+two marks Go puts on a build from a changed tree: `go version -m` reports the module as `v1.104.7+dirty`
+and `vcs.modified=true`.
 
 Everything else is upstream's: the Alpine base and its other packages, the iptables links, the command
 (`/usr/local/bin/containerboot`), no entrypoint and no user. Like upstream's image it runs as root
 unless the deployment sets a user, so a deployment written for upstream's image needs only the image
 line changed. The version stamps are upstream's too: the short and long versions are v1.104.7's
-(`1.104.7-tcbc74fe48`), and `tailscale version` prints upstream's commit with `-dirty` appended, which
-Tailscale adds by itself to a build from a changed tree. That mark, the label set and `go version -m` on
+(`1.104.7-tcbc74fe48`). `tailscale version` prints upstream's commit with `-dirty` appended, which
+Tailscale adds by itself to a build from a changed tree, and our Go. Those marks, the label set and `go version -m` on
 a binary tell the two images apart. The whole file system is one layer, so the replaced binaries and the
-old zlib and OpenSSL are in no layer.
+old zlib, OpenSSL and busybox are in no layer.
 
 The smoke test gives no container a network or a key, so it joins no tailnet. It compares the image
 with upstream's (config, version output, and every path of the file system), reads the three
@@ -224,16 +229,16 @@ It does not exercise a tunnel, the outbound proxy or `tailscale serve`; those ne
 Delete the recipe when an upstream release passes the gate: the weekly `upstream-watch` fails on a
 newer stable release and asks for `scripts/scan.sh` on upstream's image of it. If it passes, re-pin
 consumers to upstream's image and delete `images/tailscale.env`, `Dockerfile.tailscale`,
-`patches/tailscale.patch` and `scripts/smoke-tailscale.sh`. Upstream tagged v1.106.0, with both module
-changes, on 2026-11-23; its image was not published yet when this recipe was written.
+`patches/tailscale.patch` and `scripts/smoke-tailscale.sh`. Upstream's main has Go 1.27.5 and x/net v0.65.0
+since 2026-12-11; no release has them yet.
 
 Known limits:
 
-- The zlib, `libcrypto3` and `libssl3` pins are files on Alpine's CDN, which keeps only the current
-  package version. When Alpine supersedes 1.4-r0 (or 3.5.9-r2) in v3.22 the URL returns 404 and the
-  build fails until it is re-pinned.
+- The zlib, `libcrypto3`, `libssl3`, `busybox`, `busybox-binsh` and `ssl_client` pins are files on Alpine's
+  CDN, which keeps only the current package version. When Alpine supersedes 1.4-r0, 3.5.10-r0 or 1.37.0-r24
+  in v3.22 the build fails (404 or a checksum mismatch) until it is re-pinned.
 - `apk add` of a file records the package in `/etc/apk/world`, pinned to that file's checksum. A
-  later `apk upgrade` inside the image, which nothing here runs, would refuse to move the three packages.
+  later `apk upgrade` inside the image, which nothing here runs, would refuse to move the six packages.
 - The Tailscale toolchain is a release asset of `github.com/tailscale/go`, verified by checksum only.
 - The Tailscale binaries are static Go and do not load OpenSSL; `apk` and `ssl_client` in the image do.
 
