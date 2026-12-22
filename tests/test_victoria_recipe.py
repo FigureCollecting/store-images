@@ -11,11 +11,13 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "scripts"))
 import upstream_watch  # noqa: E402
 
 ROOT = os.path.join(os.path.dirname(__file__), "..")
-# The lowest versions that clear the findings of the scan gate on 2026-11-20:
-# CVE-2026-97054 (Go stdlib, fixed in 1.27.4) and CVE-2026-116591 (klauspost/compress, fixed in v1.20.2).
-GO_FLOOR = (1, 27, 4)
+# The lowest versions that clear the findings of the scan gate on 2026-12-22: CVE-2026-97044, -97047, -97048,
+# -97049, -97050 and -97053 (Go stdlib, fixed in 1.27.5) and CVE-2026-116591 (klauspost/compress, fixed in v1.20.2).
+GO_FLOOR = (1, 27, 5)
 COMPRESS = "github.com/klauspost/compress"
 COMPRESS_FLOOR = (1, 20, 2)
+# FC_REVISIONs already published for v0.13.0; a tag is never overwritten.
+PUBLISHED_REVISIONS = ("fc1",)  # 2026-11-20, Go 1.27.4
 
 
 def read(name):
@@ -188,6 +190,7 @@ class TracesPinsTest(unittest.TestCase):
         self.assertRegex(self.env["UPSTREAM_IMAGE"],
                          r"^docker\.io/victoriametrics/victoria-traces:v0\.13\.0@sha256:[0-9a-f]{64}$")
         self.assertEqual(self.env["UPSTREAM_GO_VERSION"], "1.27.3")
+        self.assertNotIn(self.env["FC_REVISION"], PUBLISHED_REVISIONS)
 
     def test_go_is_at_or_above_the_fixed_patch_release_and_the_builder_matches(self):
         go = self.env["GO_VERSION"]
@@ -351,7 +354,7 @@ class InstructionParserTest(unittest.TestCase):
 
 class InventoryTest(unittest.TestCase):
     def test_only_these_images_are_rebuilt_or_wrapped(self):
-        # VictoriaLogs v1.54.0 ships Go 1.27.4 and compress v1.20.4 and passes the gate: the store runs upstream's image.
+        # VictoriaLogs v1.56.0 ships Go 1.27.5 and passes the gate: the store runs upstream's image.
         self.assertEqual(definitions(), ["grafana", "node-npm", "psql", "tailscale", "victoria-traces"])
         # This Dockerfile rebuilds only victoria-traces; every other image has its own recipe.
         self.assertEqual([n for n in definitions() if dockerfile_of(n) == "Dockerfile"], ["victoria-traces"])
@@ -375,10 +378,12 @@ class InventoryTest(unittest.TestCase):
     def test_victoria_logs_is_watched_but_never_rebuilt(self):
         # The store runs upstream's victoria-logs; a release newer than the pin must still fail the weekly watch.
         env = upstream_watch.read_env(os.path.join(ROOT, "watch", "victoria-logs.env"))
-        self.assertEqual(env["UPSTREAM_TAG"], "v1.54.0")
+        self.assertEqual(env["UPSTREAM_TAG"], "v1.56.0")
+        self.assertRegex(env["UPSTREAM_IMAGE"],
+                         r"^docker\.io/victoriametrics/victoria-logs:v1\.56\.0@sha256:[0-9a-f]{64}$")
         self.assertNotIn("victoria-logs", definitions())
         fetch = Recorder({"VictoriaMetrics/VictoriaTraces": [{"tag_name": "v0.13.0"}],
-                          "VictoriaMetrics/VictoriaLogs": [{"tag_name": "v1.55.0"}, {"tag_name": "v1.54.0"}],
+                          "VictoriaMetrics/VictoriaLogs": [{"tag_name": "v1.57.0"}, {"tag_name": "v1.56.0"}],
                           **current_grafana_releases()})
         out = io.StringIO()
         with redirect_stdout(out):
@@ -388,7 +393,7 @@ class InventoryTest(unittest.TestCase):
         # and of watch/ (victoria-logs and valkey).
         self.assertEqual(sorted(fetch.calls), sorted(["VictoriaMetrics/VictoriaTraces", "VictoriaMetrics/VictoriaLogs",
                                                       *current_grafana_releases()]))
-        self.assertIn("Upstream released victoria-logs v1.55.0", out.getvalue())
+        self.assertIn("Upstream released victoria-logs v1.57.0", out.getvalue())
         self.assertEqual(out.getvalue().count("::error"), 1, out.getvalue())
         # Archiving this repository on a victoria-logs release would drop the rebuilds the stores run.
         self.assertIn("victoria-logs is watch-only", out.getvalue())
@@ -417,14 +422,14 @@ class InventoryTest(unittest.TestCase):
 
     def test_the_weekly_watch_passes_against_todays_upstream_releases(self):
         fetch = Recorder({"VictoriaMetrics/VictoriaTraces": [{"tag_name": "v0.13.0"}, {"tag_name": "v0.12.1"}],
-                          "VictoriaMetrics/VictoriaLogs": [{"tag_name": "v1.54.0"}, {"tag_name": "v1.53.0"}],
+                          "VictoriaMetrics/VictoriaLogs": [{"tag_name": "v1.56.0"}, {"tag_name": "v1.55.0"}],
                           **current_grafana_releases()})
         out = io.StringIO()
         with redirect_stdout(out):
             rc = upstream_watch.main([], fetch=fetch, read_gomod=Recorder({}))
         self.assertEqual(rc, 0, out.getvalue())
         self.assertIn("victoria-traces: base v0.13.0, newest upstream release v0.13.0: no newer release", out.getvalue())
-        self.assertIn("victoria-logs: base v1.54.0, newest upstream release v1.54.0: no newer release", out.getvalue())
+        self.assertIn("victoria-logs: base v1.56.0, newest upstream release v1.56.0: no newer release", out.getvalue())
         env = upstream_watch.read_env(os.path.join(ROOT, "images", "grafana.env"))
         for key in ("UPSTREAM", "VLOGS_DS", "JAEGER_DS"):
             label = "grafana" if key == "UPSTREAM" else f"grafana {key}"
