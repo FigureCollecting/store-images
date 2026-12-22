@@ -239,8 +239,7 @@ Known limits:
 
 ## Alpine wrappers
 
-Three images that FigureCollecting runs as plain upstream images fail the scan gate on 2026-11-25 only on
-Alpine packages or on tools inside the image. Each is upstream's image (or Alpine) pinned by digest, with
+Two images wrap upstream images that fail the scan gate only on Alpine packages or on tools inside the image. Each is upstream's image (or Alpine) pinned by digest, with
 `apk upgrade` and a few named changes, flattened into one layer so the replaced files are in no layer. The
 command, entrypoint, environment, port and working directory are upstream's, and the smoke test compares them
 with the registry's. Nothing in the layout is new: `images/<app>.env`, `Dockerfile.<app>`,
@@ -273,13 +272,13 @@ are both smoke-tested). The smoke runs a sample of the Jobs' shell (wait loop, r
 and `$(( ))`, a pipeline in `$( )`). PostgreSQL and Alpine publish no GitHub releases, so the weekly watch
 prints the retire rule from `WATCH_NOTE` and cannot flag a release.
 
-### valkey
+### valkey (retired)
 
-`ghcr.io/figurecollecting/valkey:9.1.4-fc1`, for media-redis (cache and queue). Base `valkey:9.1.4-alpine3.24`
-and `apk upgrade`: trivy passes 9.1.4 already; grype wants OpenSSL and zlib from Alpine 3.24 main. Retire when
-docker-library rebuilds on Alpine 3.24.5 and the image passes the gate. The watch follows valkey-io/valkey
-releases on the 9.1.x line (its tags have no `v`). The smoke starts a throwaway server with no network, checks
-PING, a set and a get, and removes the container by the id it recorded.
+Consumers run upstream's `docker.io/valkey/valkey:9.1.5-alpine` (Alpine 3.25), which passed the scan gate on
+2026-12-22. The wrapper `9.1.4-fc1` no longer passes, and its recipe is in this repository's history; the
+published package stays. Upstream's image has the wrapper's command, entrypoint, user ids, port and working
+directory, and passed the wrapper's smoke test except for our own labels. `watch/valkey.env` keeps it on the weekly
+upstream-watch (9.1.x releases) and the daily scan.
 
 ## Layout
 
@@ -306,8 +305,8 @@ PING, a set and a get, and removes the container by the id it recorded.
   runs the image, checks `/health`, writes a gzip-compressed OTLP span and reads it back through the
   Jaeger API, and checks the version string and `go version -m`;
   `scripts/smoke-grafana.sh` runs Grafana with no network and checks health, the plugins, the defaults
-  and that nothing tried to reach the outside; `scripts/smoke-node-npm.sh`, `scripts/smoke-psql.sh` and
-  `scripts/smoke-valkey.sh` run the Alpine wrappers with no network; `scripts/smoke-tailscale.sh` runs Tailscale with no
+  and that nothing tried to reach the outside; `scripts/smoke-node-npm.sh` and
+  `scripts/smoke-psql.sh` run the Alpine wrappers with no network; `scripts/smoke-tailscale.sh` runs Tailscale with no
   network and compares it with upstream's image, using `scripts/rootfs_diff.py` to name every path
   that differs between the two file systems; `scripts/check_pins.py` fails on a base image without a
   digest or a download without a checksum; `scripts/upstream_watch.py` reports a newer upstream release.
@@ -344,7 +343,6 @@ PING, a set and a get, and removes the container by the id it recorded.
   image's scan, re-pin the store and bump the tag in `watch/`; the rebuilds in `images/` stay.
   For Grafana it also watches the two data sources, and a newer release means re-pin and rebuild.
   For Tailscale a newer release means scan upstream's image and, if it passes, delete the recipe. The same
-  holds for node-npm (24.x releases of nodejs/node) and valkey (9.1.x releases of valkey-io/valkey); psql has no
-  release feed, so the watch prints its `WATCH_NOTE`.
+  holds for node-npm (24.x releases of nodejs/node); psql has no release feed, so the watch prints its `WATCH_NOTE`.
 
-Consumers pin by digest. The packages of all six `images/` definitions are public.
+Consumers pin by digest. The packages of the `images/` definitions are public.
