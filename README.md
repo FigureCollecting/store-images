@@ -19,13 +19,13 @@ A third recipe rebuilds Tailscale's container image, `ghcr.io/figurecollecting/t
 
 | Image | Upstream tag (commit) | Upstream Go | Ours | Module moved | Fixes |
 |---|---|---|---|---|---|
-| victoria-traces | v0.13.0 (f0295d1f7) | 1.27.3 | 1.27.4 | klauspost/compress v1.20.1 -> v1.20.4 | CVE-2026-97054 (Go), CVE-2026-116591 (compress) |
+| victoria-traces | v0.13.0 (f0295d1f7) | 1.27.3 | 1.27.5 | klauspost/compress v1.20.1 -> v1.20.4 | CVE-2026-97044, CVE-2026-97047, CVE-2026-97048, CVE-2026-97049, CVE-2026-97050, CVE-2026-97053, CVE-2026-97054 (Go), CVE-2026-116591 (compress) |
 
-Upstream's master had neither change on 2026-11-20. v1.20.4 is the current compress release and the one
-VictoriaLogs v1.54.0 ships.
+v0.13.0 is upstream's newest release, and its master still builds with Go 1.27.3 (2026-12-22). v0.13.0-fc1 was
+built with Go 1.27.4 and fails the scan gate on the six Go CVEs fixed in 1.27.5.
 
-VictoriaLogs is no longer rebuilt here. Upstream's v1.54.0 image is built with Go 1.27.4 and
-klauspost/compress v1.20.4 and passed the scan gate on 2026-11-20, so consumers pin upstream's image.
+VictoriaLogs is no longer rebuilt here. Upstream's v1.56.0 image is built with Go 1.27.5 and passed the scan gate
+on 2026-12-22, so consumers pin upstream's image; v1.54.0 (Go 1.27.4) no longer passes.
 The last recipe (v1.53.0-fc1) is in this repository's history; the published package stays.
 `watch/victoria-logs.env` keeps it on the weekly upstream-watch (no build), so a newer upstream release is
 still flagged.
