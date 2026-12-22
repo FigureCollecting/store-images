@@ -15,8 +15,8 @@ from test_victoria_recipe import instructions, parsed_stage  # noqa: E402
 
 ROOT = os.path.join(os.path.dirname(__file__), "..")
 # FC_REVISIONs already published to ghcr.io/figurecollecting/<app>; a tag is never overwritten, so a change to what an
-# image holds needs a revision not in its list. Nothing is published yet.
-PUBLISHED_REVISIONS = {"node-npm": (), "psql": (), "valkey": ()}
+# image holds needs a revision not in its list. The psql list is for the 17.12 tag (fc1: 2026-11-26).
+PUBLISHED_REVISIONS = {"node-npm": (), "psql": ("fc1",), "valkey": ()}
 # The lowest versions that clear the findings of the scan gate on 2026-11-25 (README: "Alpine wrappers").
 NPM_FLOOR = (11, 21, 3)
 BRACE_EXPANSION_FLOOR = (5, 0, 11)
