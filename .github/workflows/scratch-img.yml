@@ -1,0 +1,63 @@
+name: scratch-img
+# Temporary: scratch branches only, never merged. Two clean builds, file system differences, store rollback.
+on:
+  push:
+    branches: ["scratch/img-*"]
+permissions: {}
+env:
+  BUILDKIT_IMAGE: docker.io/moby/buildkit:v0.34.1@sha256:99368f3e46177c6405b9740e4461d91cee004128daeecca78d4ceac50ec1da5c
+jobs:
+  twice:
+    if: github.ref_name != 'scratch/img-valkey'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Which image
+        run: |
+          app=${GITHUB_REF_NAME#scratch/img-}
+          case $app in
+            victoria-traces) p=ghcr.io/figurecollecting/victoria-traces:v0.13.0-fc1@sha256:7ecf3ad86e8456c651577d8757996c13cd962a7d11ceef195216cd85e4d0088f ;;
+            tailscale) p=ghcr.io/figurecollecting/tailscale:v1.104.7-fc2@sha256:f6e8770a9b61c6ba8e54971a8f180a5545e8b9ae664f3a52dbb73a7b00d8c61d ;;
+            grafana) p=ghcr.io/figurecollecting/grafana:v13.3.2-fc1@sha256:86468b3b4898779e8afc58b5b2b5d64036021eb1383d92010672e6db9ab11de5 ;;
+            psql) p=ghcr.io/figurecollecting/psql:17.12-fc1@sha256:1967b2c02a82a10df8d27f31f90b6f56ffb5bb1f94e0dceb11ff8f8c70022874 ;;
+          esac
+          { echo "APP=$app"; echo "PUBLISHED=$p"; } >> "$GITHUB_ENV"
+      - name: Two builds in two new builders
+        run: |
+          for n in 1 2; do
+            docker buildx create --name "b$n" --driver docker-container --driver-opt "image=$BUILDKIT_IMAGE" --use
+            scripts/build.sh "$APP" archive "$RUNNER_TEMP/$n.tar"
+            tar -xOf "$RUNNER_TEMP/$n.tar" index.json | jq -r '.manifests[0].digest' > "$RUNNER_TEMP/$n.digest"
+            docker buildx rm "b$n"
+          done
+          echo "REPRO $APP $(cat "$RUNNER_TEMP/1.digest") $(cat "$RUNNER_TEMP/2.digest")"
+          cmp "$RUNNER_TEMP/1.digest" "$RUNNER_TEMP/2.digest" || [ "$APP" = psql ]
+      - name: Differences from the published image
+        run: |
+          img=$(docker load -i "$RUNNER_TEMP/1.tar" | sed -n 's/^Loaded image: //p')
+          docker pull -q "$PUBLISHED"
+          o=$(docker create --network none "$PUBLISHED" x); n=$(docker create --network none "$img" x)
+          docker export "$o" > "$RUNNER_TEMP/o.tar"; docker export "$n" > "$RUNNER_TEMP/n.tar"
+          docker rm -fv "$o" "$n"
+          python3 scripts/rootfs_diff.py "$RUNNER_TEMP/o.tar" "$RUNNER_TEMP/n.tar" > "$RUNNER_TEMP/diff"
+          echo "ROOTFS $APP: $(wc -l < "$RUNNER_TEMP/diff") paths differ"
+          grep -v ' usr/share/grafana/public/' "$RUNNER_TEMP/diff" | head -150 | sed 's/^/DIFF /'
+          config() { docker image inspect --format '{{json .Config}}' "$1" | jq -cS 'del(.Labels)'; }
+          diff <(config "$PUBLISHED") <(config "$img") && echo "CONFIG $APP: identical but for labels"
+      - name: Rollback, VictoriaTraces
+        if: github.ref_name == 'scratch/img-victoria-traces'
+        run: scratch/rollback.sh traces "$PUBLISHED" "$(docker load -i "$RUNNER_TEMP/1.tar" | sed -n 's/^Loaded image: //p')"
+      - name: Rollback, VictoriaLogs v1.54.0 and v1.56.0
+        if: always() && github.ref_name == 'scratch/img-victoria-traces'
+        run: |
+          scratch/rollback.sh logs docker.io/victoriametrics/victoria-logs:v1.54.0@sha256:ee4e820cac3721f5f5d91641b950c22439593adc4224f9655e5333d5a84c1dfe \
+            docker.io/victoriametrics/victoria-logs:v1.56.0@sha256:66f069eca6c23ac2480e4344df62e70875834d90659d54897ab8ab46380ab673
+      - name: Upstream's v1.104.7 through the gate
+        if: github.ref_name == 'scratch/img-tailscale'
+        run: |
+          . images/tailscale.env
+          scripts/scan.sh upstream-tailscale "$UPSTREAM_IMAGE" "$RUNNER_TEMP/up" || true
