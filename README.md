@@ -10,7 +10,7 @@ This repository will be archived once upstream publishes releases built with the
 and it holds no other image we use. At that point, consumers pin upstream's own images again.
 
 It also holds the recipe for our Grafana image, `ghcr.io/figurecollecting/grafana` (see
-[Grafana](#grafana)). The recipe is public; the image is internal today; see [CI](#ci), last paragraph.
+[Grafana](#grafana)).
 
 A third recipe rebuilds Tailscale's container image, `ghcr.io/figurecollecting/tailscale` (see
 [Tailscale](#tailscale)), until an upstream release passes the scan gate.
@@ -286,7 +286,7 @@ PING, a set and a get, and removes the container by the id it recorded.
 - `images/<app>.env`: the definition (upstream repo, tag, commit and image, upstream's Go, our Go, the
   module and version the patch moves, our `FC_REVISION`). A definition may name its own `DOCKERFILE`
   and `SMOKE` test.
-- `watch/<app>.env`: an image we only watch (upstream repo and the tag the store runs); never built.
+- `watch/<app>.env`: an image we only watch (upstream repo, tag, and image by digest); never built.
 - `patches/<app>.patch`: the only source change, the module's line in `go.mod` and its two `go.sum` lines.
   `patches/grafana-*.patch` likewise change only module versions in `go.mod` and their `go.sum` lines.
 - `Dockerfile`: upstream's linux/amd64 build (`-trimpath`, static, `netgo osusergo`, CGO on as upstream
@@ -322,9 +322,19 @@ PING, a set and a get, and removes the container by the id it recorded.
 
 ## CI
 
-- Pull requests: unit tests and the pin check, then build, scan gate and smoke for every image. No
-  push, no secrets.
-- Push to `main`: the same, then publish. The image is pushed by digest with SBOM and provenance
+- Pull requests: unit tests and the pin check, then build, scan gate and smoke for the images the change
+  touches. No push, no secrets. `scripts/plan_images.py` picks them: an image's own files (its definition, the
+  Dockerfile it names, its patches, its smoke test) judge that image; the README, the tests, `watch/` and the two
+  scheduled workflows judge none; every other file, a new one included, judges all of them. A base that cannot be
+  compared judges all of them too.
+- `images judged` is the check to require. It fails unless every planned image was built and passed, and names the
+  images it judged and the ones it did not.
+- Daily `published-scan`: `scripts/scan_published.py` scans the current tag of every `images/` definition, by the
+  digest the registry gives for it, and the pinned `UPSTREAM_IMAGE` of every `watch/` definition, with the same
+  gate and that day's databases. It scans all of them and fails naming each image and CVE. An image that cannot be
+  found or scanned fails it too. Older tags are not scanned.
+- Push to `main`: the images the push touches, and any whose current tag is not published yet, get the same
+  checks and are then published. The image is pushed by digest with SBOM and provenance
   attestations, its linux/amd64 manifest is checked against the one that was scanned, and only then is
   it tagged. An existing tag is never overwritten; bump `FC_REVISION` to publish a new build.
 - Weekly `upstream-watch`: fails if upstream has a stable release newer than our base tag (`images/` and `watch/`). For
@@ -336,6 +346,4 @@ PING, a set and a get, and removes the container by the id it recorded.
   holds for node-npm (24.x releases of nodejs/node) and valkey (9.1.x releases of valkey-io/valkey); psql has no
   release feed, so the watch prints its `WATCH_NOTE`.
 
-Consumers pin by digest. The victoria-traces and grafana packages are internal today; the cluster can pull them only
-after they are made public or a pull secret is added, which is decided before either image is deployed.
-The tailscale package is created by its first publish from `main` and needs the same decision.
+Consumers pin by digest. The packages of all six `images/` definitions are public.

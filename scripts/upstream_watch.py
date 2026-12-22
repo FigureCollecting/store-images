@@ -58,16 +58,20 @@ def gomod_at(owner_repo, tag, opener=urllib.request.urlopen):
         return resp.read().decode("utf-8")
 
 
-def read_env(path):
+def parse_env(lines):
     values = {}
-    with open(path, encoding="utf-8") as fh:
-        for raw in fh:
-            raw = raw.strip()
-            if raw and not raw.startswith("#") and "=" in raw:
-                key, value = raw.split("=", 1)
-                # scripts/build.sh sources these files as shell, so a value with spaces is double-quoted.
-                values[key] = value[1:-1] if len(value) > 1 and value[0] == value[-1] == '"' else value
+    for raw in lines:
+        raw = raw.strip()
+        if raw and not raw.startswith("#") and "=" in raw:
+            key, value = raw.split("=", 1)
+            # scripts/build.sh sources these files as shell, so a value with spaces is double-quoted.
+            values[key] = value[1:-1] if len(value) > 1 and value[0] == value[-1] == '"' else value
     return values
+
+
+def read_env(path):
+    with open(path, encoding="utf-8") as fh:
+        return parse_env(fh)
 
 
 def version(tag, prefix=""):
