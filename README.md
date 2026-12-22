@@ -44,14 +44,15 @@ UI assets match it.
 - Every bundled data source we do not use is removed. Jaeger stays, because it reads VictoriaTraces'
   `/select/jaeger`. The whole file system is one layer, so the removed files are in no layer (a second
   layer, from `WORKDIR`, is empty).
-- The backends of the two data sources are rebuilt from their release tags with Go 1.27.4 and the
-  dependency fixes upstream has on main but has not released (`patches/grafana-jaeger.patch`,
+- The backends of the two data sources are rebuilt from their release tags with Go 1.27.5 and
+  dependency fixes that no release of theirs has yet (`patches/grafana-jaeger.patch`,
   `patches/grafana-vlogs.patch`), with the flags of upstream's own binaries. A rebuilt backend no
   longer matches its plugin's signature manifest, so the manifest is removed and these two plugins,
   and no others, are allowed to load unsigned. Because nothing then verifies their files at start,
   both plugin trees (`/usr/share/grafana/plugins` and `data/plugins-bundled`, where Jaeger lives) are
   root-owned and the Grafana user cannot write, rename or add anything in them.
-- Alpine's `zlib`, `libcrypto3` and `libssl3` are moved to the fixed packages (pinned, sha256-verified files).
+- Alpine's `zlib`, `libcrypto3`, `libssl3`, `busybox`, `busybox-binsh` and `ssl_client` are moved to the
+  fixed packages (pinned, sha256-verified files).
 - Defaults, set as environment variables so that a mounted `grafana.ini` does not undo them: no usage
   reporting, no update checks for Grafana or plugins, no news feed, no plugin catalog, no preinstalled
   or run-time plugin installs, no gravatar, no external snapshots, no Grafana Cloud Migration, and the
@@ -67,24 +68,30 @@ UI assets match it.
 
 | Component | Upstream | Ours |
 |---|---|---|
-| Grafana server | release build bd75498687 (tag v13.3.2, b8e90ef2a9): Go 1.27.4, thrift v0.25.0 | upstream's binary, unchanged; frontend and the rest unchanged, non-root as upstream (uid 472) |
-| victoriametrics-logs-datasource | v0.34.0 (a5450dee43): Go 1.27.2, x/net v0.60.0, compress v1.19.2 | Go 1.27.4, x/net v0.62.0, compress v1.20.4 (upstream 2d682142, 12c4778f on main) |
-| Jaeger data source | v13.0.8 (7bf6c164d5): Go 1.27.3, x/net v0.61.0 | Go 1.27.4, x/net v0.62.0 (upstream cb0d47d1 on main) |
+| Grafana server | release build faf95479d8 (tag v13.3.4, e0196caa35): Go 1.27.5, openfga v1.23.0 | upstream's binary, unchanged; frontend and the rest unchanged, non-root as upstream (uid 472) |
+| victoriametrics-logs-datasource | v0.34.0 (a5450dee43): Go 1.27.2, x/net v0.60.0, compress v1.19.2 | Go 1.27.5, x/net v0.65.0, compress v1.20.4 |
+| Jaeger data source | v13.0.9 (d4341ae985): Go 1.27.3, x/net v0.63.0 | Go 1.27.5, x/net v0.65.0 |
 | zlib (Alpine 3.24) | 1.3.2-r1 | 1.4-r0 |
-| libcrypto3 (Alpine 3.24) | 3.5.9-r0 | 3.5.9-r1 |
-| libssl3 (Alpine 3.24) | 3.5.9-r0 | 3.5.9-r1 |
+| libcrypto3 (Alpine 3.24) | 3.5.9-r0 | 3.5.10-r0 |
+| libssl3 (Alpine 3.24) | 3.5.9-r0 | 3.5.10-r0 |
+| busybox (Alpine 3.24) | 1.37.0-r31 | 1.37.0-r35 |
+| busybox-binsh (Alpine 3.24) | 1.37.0-r31 | 1.37.0-r35 |
+| ssl_client (Alpine 3.24) | 1.37.0-r31 | 1.37.0-r35 |
 
-Grafana's own server binary is upstream's binary, unchanged. 13.3.2 fixes CVE-2026-107561 and
-CVE-2026-88960 in the server's own code, and its release commit names the two security patches. Before
-13.3.2 the server was rebuilt here, only to move `github.com/apache/thrift` to v0.25.0, which 13.3.2
-ships. The build fails unless upstream's binary was built by Go 1.27.4 from Grafana's server package
-with `github.com/apache/thrift` v0.25.0 (not replaced), and reports
-`Version 13.3.2 (commit: bd75498687, branch: release-13.3.2#patched)`. Upstream builds its release
-binaries from that private branch; the public tag's commit is b8e90ef2a9, and the two differ (see
-Known limits).
+Grafana's own server binary is upstream's binary, unchanged. 13.3.4 is built with Go 1.27.5 and ships
+`github.com/openfga/openfga` v1.23.0, which fixes CVE-2026-137181. Its changelog lists seven CVEs fixed in Grafana's own
+code, and 13.3.3's lists two more, among them CVE-2026-88965. The build fails unless upstream's binary was
+built by Go 1.27.5 from Grafana's server package with openfga v1.23.0 (not replaced), and reports
+`Version 13.3.4 (commit: faf95479d8, branch: release-13.3.4#patched)`.
+
+The two backends need the rebuild for CVE-2026-97044, which is in Go before 1.27.5 and in `golang.org/x/net`
+before v0.64.0, and the other Go CVEs fixed in 1.27.5. No release of either plugin has both fixes
+(2026-12-22). x/net v0.65.0 is the version Grafana 13.3.4's server ships; the patches also move `golang.org/x/sys`
+and `golang.org/x/text` to the versions it requires. The VictoriaLogs data source stays on v0.34.0: v0.35.0
+has breaking changes to queries and requires VictoriaLogs v1.54.0, so moving it is a separate change.
 
 The weekly `upstream-watch` reports a newer Grafana release, including Grafana's out-of-band security
-releases (`v13.3.2+security-01`), which are newer than their base.
+releases (`v13.3.4+security-01`), which are newer than their base.
 
 Go back to a plugin's own signed backend when its upstream releases one with the fixes.
 
@@ -132,23 +139,17 @@ their purpose and no default covers it. Git Sync is the exception, and it is off
 
 With these defaults the server made no DNS query and no outbound connection in a run that called the
 avatar, grafana.com proxy, plugin install, external snapshot, Cloud Migration and Git Sync endpoints as
-admin and then opened 54 pages of the UI in a browser (checked 2026-11-19 on the image of the previous Grafana release; not repeated for 13.3.2, whose
-outbound settings are the same).
+admin and then opened 54 pages of the UI in a browser (checked 2026-11-19 on an image of an earlier 13.3
+release; not repeated for 13.3.4, whose outbound settings are the same).
 
 Known limits:
 
-- Upstream's 13.3.2 server binary is not a build of the public tag. Rebuilt from tag b8e90ef2a9 with
-  Go 1.27.4 and upstream's four version stamps, the server has the same `go version -m` output but not
-  the same bytes: 5 symbols exist only in the tag build. They come from two public non-security commits
-  that upstream's binary lacks, #138361 (retry of the basic-role seeder lock) and #138800 (Azure
-  Monitor multi-resource fan-out). Upstream's binary carries both security patches (checked 2026-11-25
-  by symbols and strings). #138800 is in the Azure Monitor data source, which the viewer does not use.
-  #138361 runs at every start: if a start is killed while it seeds basic roles, each start in the next
-  2 minutes exits with "there is already a lock for this actionName: oss-ac-basic-role-seeder", where
-  the tag's build waits for the lock (checked 2026-11-25). Kubernetes restarts the pod, and it starts
-  once the lock is 2 minutes old. The image label
-  `com.figurecollecting.upstream.commit` names the tag commit, not the build commit bd75498687, which
-  is not in the public repository.
+- Upstream builds its release binaries from a private branch (`release-13.3.4#patched`, build commit
+  faf95479d8, not in the public repository), so the server is not a build of the public tag. How the two
+  differ was not checked for 13.3.4. In 13.3.2 upstream's binary lacked two public commits, #138361 (a start
+  that finds the seeder lock of a killed start waits for it instead of exiting) and #138800; 13.3.4's binary
+  has both (checked 2026-12-22 by symbols). The image label `com.figurecollecting.upstream.commit` names the
+  tag commit.
 - The operator's browser still fetches from third parties in at least three cases, all upstream
   behaviour. The VictoriaLogs plugin's page (`/plugins/victoriametrics-logs-datasource`) shows its
   README, whose 20 images load from github.com. Upstream's frontend bundles FingerprintJS, which
@@ -169,12 +170,9 @@ Known limits:
 - Provisioning files must be mounted; the Grafana user cannot create them in `/etc/grafana/provisioning`.
 - `scripts/check_pins.py` reads a `DOCKERFILE=` line in `images/*.env` only when it starts the line
   (not `export DOCKERFILE=` or an indented one), and skips Dockerfiles under dot directories.
-- The `zlib`, `libcrypto3` and `libssl3` pins are files on Alpine's CDN, which keeps only the current package
-  version. When Alpine supersedes 1.4-r0 (or 3.5.9-r1) the URL returns 404 and the Grafana build fails until it is re-pinned. Nothing
-  watches for that.
-- A clean Grafana build that still rebuilt the server left about 17.7 GB of BuildKit state in one local
-  measurement, and the scanners need about 5 GB of databases. CI ran the `grafana` leg on the GitHub
-  runner at `a3daa23` and it passed (scan gate, smoke 52/52). The leg took about 10 minutes.
+- The `zlib`, `libcrypto3`, `libssl3`, `busybox`, `busybox-binsh` and `ssl_client` pins are files on
+  Alpine's CDN, which keeps only the current package version. When Alpine supersedes 1.4-r0, 3.5.10-r0 or
+  1.37.0-r35 the build fails (404 or a checksum mismatch) until it is re-pinned. Nothing watches for that.
 - A `+security-NN` release cannot be the image tag as written, because `+` is not allowed in one.
 - The Prometheus, Loki, Tempo and other bundled data sources are absent. Grafana logs two errors at
   start about the missing Prometheus plugin.
