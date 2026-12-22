@@ -1,0 +1,10 @@
+FROM docker.io/library/node:24.24.0-alpine@sha256:deb5d6677935319519001805859a80efb24b45a7e9e291f574809f3b938eba6f AS control
+RUN apk upgrade --no-cache && npm install --global npm@11.21.3 && rm -rf /usr/local/lib/node_modules/corepack /usr/local/bin/corepack /root/.npm
+
+FROM control AS swapped
+RUN cd /tmp && npm pack --silent tar@8.1.12 && cd /usr/local/lib/node_modules/npm/node_modules && rm -rf tar && mkdir tar \
+ && /bin/tar -xzf /tmp/tar-8.1.12.tgz --strip-components=1 -C tar && rm -rf /tmp/* /root/.npm
+
+FROM scratch AS tar8
+COPY --from=swapped / /
+ENV PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin

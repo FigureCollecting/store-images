@@ -1,0 +1,33 @@
+name: scratch-npm
+# Temporary: a scratch branch only, never merged. npm 11.21.3 with its bundled tar 7.5.22 replaced by tar 8.1.12.
+on:
+  push:
+    branches: ["tmp/npm-*"]
+permissions: {}
+jobs:
+  tar8:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build control (npm as released) and tar8
+        run: |
+          mkdir "$RUNNER_TEMP/c"
+          docker build -q -t t:control -f scratch/Dockerfile.npm --target control "$RUNNER_TEMP/c"
+          docker build -q -t t:tar8 -f scratch/Dockerfile.npm --target tar8 "$RUNNER_TEMP/c"
+      - name: Compare what the two npm builds do
+        run: |
+          for t in control tar8; do
+            docker run --rm --user 1000:1000 --cap-drop ALL --security-opt no-new-privileges --memory 512m -e HOME=/tmp -e npm_config_cache=/tmp/.npm \
+              -v "$PWD/scratch/npm-check.sh:/check.sh:ro" t:$t sh /check.sh > "$RUNNER_TEMP/$t.txt" 2>&1 || echo "$t check exit $?"
+          done
+          sed 's/^/CONTROL /' "$RUNNER_TEMP/control.txt" | head -60
+          sed 's/^/TAR8 /' "$RUNNER_TEMP/tar8.txt" | head -60
+          diff <(grep -v '^tar ' "$RUNNER_TEMP/control.txt") <(grep -v '^tar ' "$RUNNER_TEMP/tar8.txt") && echo "SAME behaviour"
+      - name: Gate
+        run: |
+          docker save t:tar8 -o "$RUNNER_TEMP/tar8.tar"
+          scripts/scan.sh npm-tar8 "$RUNNER_TEMP/tar8.tar" "$RUNNER_TEMP/scan" || true
