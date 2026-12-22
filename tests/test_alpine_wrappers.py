@@ -9,6 +9,7 @@ import unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "scripts"))
 sys.path.insert(0, os.path.dirname(__file__))
+import plan_images  # noqa: E402
 import upstream_watch  # noqa: E402
 from test_victoria_recipe import instructions, parsed_stage  # noqa: E402
 
@@ -126,9 +127,11 @@ class WrapperTest(unittest.TestCase):
         for want in ("check config ", "check labels ", "check packages "):
             self.assertIn(want, smoke)
 
-    def test_the_pull_request_and_publish_matrices_build_it(self):
-        workflow = read(".github/workflows/images.yml")
-        self.assertEqual(len(re.findall(rf"app: \[[^\]]*\b{re.escape(self.app)}\b[^\]]*\]", workflow)), 2)
+    def test_a_change_to_any_of_its_files_builds_it(self):
+        defs = plan_images.definitions_in(ROOT)
+        for path in (f"images/{self.app}.env", f"Dockerfile.{self.app}", f"scripts/smoke-{self.app}.sh"):
+            with self.subTest(path=path):
+                self.assertEqual(list(plan_images.plan([path], defs, defs).images), [self.app])
 
     def test_the_readme_says_what_is_wrapped_and_when_to_delete_the_recipe(self):
         readme = " ".join(read("README.md").split())

@@ -359,13 +359,9 @@ class InventoryTest(unittest.TestCase):
             self.assertEqual(dockerfile_of(name), f"Dockerfile.{name}")
         self.assertFalse(os.path.exists(os.path.join(ROOT, "patches", "victoria-logs.patch")))
 
-    def test_every_workflow_matrix_and_dockerfile_target_matches_the_definitions(self):
+    def test_every_dockerfile_target_matches_the_definitions(self):
+        # The workflow's matrices come from the definitions through scripts/plan_images.py (test_plan_images.py).
         names = definitions()
-        workflow = read(".github/workflows/images.yml")
-        matrices = re.findall(r"(?m)^\s+app: \[([^\]]*)\]$", workflow)
-        self.assertEqual(len(matrices), 2)
-        for matrix in matrices:
-            self.assertEqual(sorted(a.strip() for a in matrix.split(",")), names)
         targets = re.findall(r"(?m)^FROM runtime AS (\S+)$", read("Dockerfile"))
         self.assertEqual(sorted(targets), [n for n in names if dockerfile_of(n) == "Dockerfile"])
         # Every definition's target is the last stage of the Dockerfile it names, and no recipe is orphaned.

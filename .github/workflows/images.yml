@@ -1,8 +1,13 @@
 name: images
 
-# Pull requests: build every image, scan them (trivy AND grype, fail on any fixable HIGH/CRITICAL),
-# and smoke-run them. No registry push, no secrets.
-# Push to main: the same, then publish the scanned image to ghcr.io with SBOM + provenance attestations.
+# Pull requests: build the images the change touches, scan them (trivy AND grype, fail on any fixable
+# HIGH/CRITICAL), and smoke-run them. No registry push, no secrets. scripts/plan_images.py picks the images: one
+# image's own files judge that image, any shared or unknown file judges all of them, and a change to this file or
+# to the scripts that pick and report judges one canary (all of them if BUILDKIT_IMAGE below changes).
+# Push to main: the same, also for an image whose tag is not in the registry yet, then publish the scanned image to
+# ghcr.io with SBOM + provenance attestations.
+# "images judged" is the check to require: it fails unless every planned image passed, and names the ones judged and
+# not judged. published-scan.yml scans every published image daily.
 on:
   pull_request:
   push:
@@ -32,17 +37,37 @@ jobs:
       - name: Every base image is pinned by digest, every download by checksum
         run: python3 scripts/check_pins.py
 
+  plan:
+    name: plan
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    outputs:
+      images: ${{ steps.plan.outputs.images }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0 # the base commit; a base that is not there judges every image
+      - name: Which images this change judges, and why
+        id: plan
+        # A pull request is checked out as its merge commit, whose first parent is the base branch.
+        env:
+          BASE: ${{ github.event_name == 'pull_request' && 'HEAD^1' || github.event.before }}
+          UNPUBLISHED: ${{ github.event_name == 'push' && '--unpublished' || '' }}
+        run: python3 scripts/plan_images.py --base="$BASE" ${UNPUBLISHED:+"$UNPUBLISHED"}
+
   verify:
     name: verify ${{ matrix.app }}
-    if: github.event_name == 'pull_request'
-    needs: unit
+    if: github.event_name == 'pull_request' && needs.plan.outputs.images != '[]'
+    needs: [unit, plan]
     runs-on: ubuntu-24.04
     permissions:
       contents: read
     strategy:
       fail-fast: false
       matrix:
-        app: [victoria-traces, grafana, tailscale, node-npm, psql, valkey]
+        app: ${{ fromJSON(needs.plan.outputs.images) }}
     env:
       APP: ${{ matrix.app }}
     steps:
@@ -61,8 +86,8 @@ jobs:
 
   publish:
     name: publish ${{ matrix.app }}
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    needs: unit
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.plan.outputs.images != '[]'
+    needs: [unit, plan]
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -70,7 +95,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        app: [victoria-traces, grafana, tailscale, node-npm, psql, valkey]
+        app: ${{ fromJSON(needs.plan.outputs.images) }}
     env:
       APP: ${{ matrix.app }}
     steps:
@@ -93,3 +118,20 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
       - name: Publish the scanned image (push by digest, verify, then tag)
         run: scripts/build.sh "$APP" push "$RUNNER_TEMP/$APP.tar"
+
+  judged:
+    name: images judged
+    if: always()
+    needs: [unit, plan, verify, publish]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Every planned image was judged and passed
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+          WORK: ${{ github.event_name == 'pull_request' && 'verify' || 'publish' }}
+        run: python3 scripts/judge.py --work "$WORK"

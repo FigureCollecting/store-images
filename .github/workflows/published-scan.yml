@@ -1,0 +1,29 @@
+name: published-scan
+
+# Daily: scan every published image by digest (the current tag of each images/*.env, and the pinned upstream image of
+# each watch/*.env) with the gate a build has to pass and today's vulnerability databases. A new CVE in an image nobody
+# changed fails this run, which names the image and the CVE; a pull request judges only the images it touches.
+# The images are public, so the job needs no registry login. Opens nothing and changes nothing.
+on:
+  schedule:
+    - cron: "41 11 * * *"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: published-scan
+  cancel-in-progress: false
+
+jobs:
+  scan:
+    name: published images
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Scan gate (trivy + grype) over every published image
+        run: python3 scripts/scan_published.py --out "$RUNNER_TEMP/published"
